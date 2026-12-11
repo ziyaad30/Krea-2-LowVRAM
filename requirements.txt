@@ -1,0 +1,6 @@
+# Keep the user's existing CUDA-enabled PyTorch installation.
+diffusers>=0.34.0
+safetensors>=0.4.5
+Pillow>=10.0.0
+numpy>=1.26.0
+psutil>=5.9.0
