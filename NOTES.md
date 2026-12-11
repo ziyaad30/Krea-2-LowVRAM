@@ -96,3 +96,22 @@ that convention; it must be cross-checked against Krea's pipeline.
 - Once the mapping is established from actual tensor names/shapes and source
   implementation, add an explicit deterministic key converter and retain
   strict post-conversion validation before retrying the round-trip.
+
+## Architecture discovery from upstream source
+
+- The checkpoint layout is Comfy's Wan-style Qwen Image VAE, not the
+  Diffusers AutoencoderKLQwenImage state-dict layout.
+- Upstream Comfy-Org/ComfyUI `comfy/ldm/wan/vae.py` defines `WanVAE`,
+  `Encoder3d`, `Decoder3d`, `ResidualBlock`, `AttentionBlock`, `Resample`,
+  and `RMS_norm`. Its module names correspond to the checkpoint structure:
+  encoder.conv1/downsamples/middle/head, decoder.conv1/middle/upsamples/head,
+  plus top-level conv1 and conv2.
+- The source also shows the temporal resampling and causal Conv3d behaviour;
+  these must be preserved in a standalone port. Do not map tensors by shape
+  alone and do not use Diffusers for this checkpoint.
+- Upstream reference: Comfy-Org/ComfyUI, comfy/ldm/wan/vae.py
+  (master, inspected 2026-12-12).
+- Next implementation step: port the required WanVAE architecture into the
+  standalone project without importing ComfyUI, instantiate with the Krea
+  config, and run a strict key-and-shape-only compatibility audit first.
+  Only then load weights and proceed to image encode/decode.
