@@ -135,3 +135,20 @@ that convention; it must be cross-checked against Krea's pipeline.
   load_state_dict. No partial loads are permitted.
 - User must run the new audit on their machine. Do not claim compatibility
   until its [RESULT] reports PASS_STRICT_SCHEMA.
+
+## First real VAE round-trip — 2026-12-12
+
+- User successfully loaded the actual 194-tensor checkpoint with strict
+  state-dict loading: PASS; 126,892,531 parameters; load 0.99 s.
+- GTX 1650 FP16 image encode completed in 2.81 s for 448x256, producing
+  latent shape [1,16,1,32,56]. Latent normalization/inverse max error
+  was 0.00390625.
+- Decode completed in 4.083 s, but NumPy warned about invalid values during
+  uint8 conversion. RGB MAE was 80.6321. Therefore the run is NOT accepted
+  as a valid reconstruction; investigate non-finite decoder output and/or
+  numeric range before treating VAE quality as verified.
+- Updated `debug.py`: PyCharm Run with no arguments now launches the image
+  picker and round-trip. `--schema-only` retains the metadata audit.
+  Decoder output is checked for NaN/Inf before saving; invalid PNG output
+  is refused and compact finite/range diagnostics are printed.
+
