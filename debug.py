@@ -89,52 +89,45 @@ def save_reconstruction(tensor: torch.Tensor, output_path: Path, original_size):
 
 
 def inspect_checkpoint():
-    """Metadata-only checkpoint audit; does not load tensor payloads."""
+    """Metadata-only strict key/shape audit against the standalone WanVAE."""
     from management.settings import QWEN_IMAGE_VAE_PATH
+    from engine.wan_vae import build_krea_vae
+    from engine.qwen_image_vae_config import QWEN_IMAGE_VAE_CONFIG
+
     checkpoint = Path(QWEN_IMAGE_VAE_PATH)
     if not checkpoint.is_file():
         raise FileNotFoundError(f"VAE checkpoint not found: {checkpoint}")
 
-    print("[START] Krea 2 Qwen-Image VAE checkpoint inspection")
-    print(f"[CHECKPOINT] {checkpoint}")
-    inventory = []
-    roots = {}
+    print("[START] Krea 2 standalone WanVAE checkpoint audit")
+    inventory = {}
     with safe_open(str(checkpoint), framework="pt", device="cpu") as handle:
         for key in handle.keys():
             view = handle.get_slice(key)
-            shape = list(view.get_shape())
-            dtype = str(view.get_dtype())
-            inventory.append((key, shape, dtype))
-            root = key.split(".", 1)[0]
-            roots[root] = roots.get(root, 0) + 1
+            inventory[key] = tuple(view.get_shape())
 
-    print(f"[FILE] tensors={len(inventory)}")
-    print("[GROUPS] " + ", ".join(f"{k}:{v}" for k, v in sorted(roots.items())))
+    model = build_krea_vae(QWEN_IMAGE_VAE_CONFIG)
+    expected = {key: tuple(value.shape) for key, value in model.state_dict().items()}
+    missing = sorted(set(expected) - set(inventory))
+    unexpected = sorted(set(inventory) - set(expected))
+    mismatched = [
+        (key, inventory[key], expected[key])
+        for key in sorted(set(inventory) & set(expected))
+        if inventory[key] != expected[key]
+    ]
+    print(f"[CHECKPOINT] tensors={len(inventory)}")
+    print(f"[MODEL] tensors={len(expected)} architecture=Comfy-WanVAE")
+    print(f"[AUDIT] missing={len(missing)} unexpected={len(unexpected)} shape_mismatch={len(mismatched)}")
+    if missing:
+        print(f"[MISSING_SAMPLE] {missing[:5]}")
+    if unexpected:
+        print(f"[UNEXPECTED_SAMPLE] {unexpected[:5]}")
+    if mismatched:
+        print(f"[SHAPE_MISMATCH_SAMPLE] {mismatched[:5]}")
+    status = "PASS_STRICT_SCHEMA" if not (missing or unexpected or mismatched) else "FAIL_SCHEMA"
+    print(f"[RESULT] {status} (metadata only; no weights loaded; no files written)")
+    del model
 
-    print("[DIFFUSERS] Building expected state-dict schema on CPU (no checkpoint weights loaded)")
-    from diffusers import AutoencoderKLQwenImage
-    from engine.qwen_image_vae import _model_config
-    model = AutoencoderKLQwenImage(**_model_config())
-    expected = model.state_dict()
-    exact = sum(1 for key, _, _ in inventory if key in expected)
-    expected_shapes = {name: list(tensor.shape) for name, tensor in expected.items()}
-    unmatched = [(key, shape) for key, shape, _ in inventory if key not in expected]
-    candidate_rows = []
-    for key, shape in unmatched:
-        candidates = [name for name, target_shape in expected_shapes.items() if target_shape == shape]
-        if candidates:
-            candidate_rows.append((key, candidates[:4]))
-    missing = [key for key in expected if key not in {item[0] for item in inventory}]
-    print(f"[COMPARE] checkpoint_tensors={len(inventory)} diffusers_tensors={len(expected)} exact_key_matches={exact}")
-    print(f"[COMPARE] unmatched_checkpoint_keys={len(unmatched)} missing_diffusers_keys={len(missing)}")
-    print(f"[COMPARE] unmatched_with_shape_candidates={len(candidate_rows)}")
-    for key, candidates in candidate_rows[:40]:
-        joined = ", ".join(candidates)
-        print(f"[SHAPE_CANDIDATE] {key} -> {joined}")
-    if len(candidate_rows) > 40:
-        print(f"[SHAPE_CANDIDATE] ... {len(candidate_rows) - 40} more omitted")
-    print("[RESULT] INSPECTION_COMPLETE (no weights loaded; no files written)")
-    del model, expected, expected_shapes
+
 
 def main():
     parser = argparse.ArgumentParser(description="Qwen-Image VAE round-trip test")
