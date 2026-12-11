@@ -22,12 +22,13 @@ The architecture and latent-normalization values are stored in
 `engine/qwen_image_vae_config.py` as `QWEN_IMAGE_VAE_CONFIG`. A separate
 downloaded `config.json` is not required.
 
-The implementation uses Diffusers' `AutoencoderKLQwenImage` architecture.
-Its image path uses a 5D tensor `[batch, channels, frames, height, width]`;
-a still image is represented as one frame. The VAE encoder returns raw
-posterior latents. Krea/Qwen transformer normalization is a separate
-per-channel transform: `(latent - latents_mean) / latents_std`; reverse it
-before passing latents to the VAE decoder.
+The checkpoint is the ComfyUI Krea Qwen-Image VAE using the Wan-style 3D
+architecture. The project contains a standalone port in `engine/wan_vae.py`
+with no ComfyUI imports. The image path uses a 5D tensor
+`[batch, channels, frames, height, width]`; a still image is one frame. The
+encoder returns raw mean latents. Krea/Qwen transformer normalization is a
+separate per-channel transform: `(latent - latents_mean) / latents_std`;
+reverse it before passing latents to the VAE decoder.
 
 ## First milestone — VAE only
 
@@ -50,9 +51,10 @@ that convention; it must be cross-checked against Krea's pipeline.
 
 - [x] Embedded Qwen-Image VAE configuration.
 - [x] Local VAE checkpoint path.
-- [x] Reusable VAE loader and round-trip diagnostic added.
-- [ ] User-run checkpoint load and image round-trip.
-- [ ] Confirm actual checkpoint key compatibility with Diffusers.
+- [x] Standalone Comfy WanVAE architecture port added.
+- [x] Strict checkpoint key/shape audit mode added to reusable debug.py.
+- [x] Diffusers dependency removed; no ComfyUI imports are used.
+- [ ] User-run strict schema audit and image round-trip.
 - [ ] Confirm normalization convention against Krea's transformer pipeline.
 - [ ] Record measured timings and memory from the user's machine.
 
@@ -111,7 +113,12 @@ that convention; it must be cross-checked against Krea's pipeline.
   alone and do not use Diffusers for this checkpoint.
 - Upstream reference: Comfy-Org/ComfyUI, comfy/ldm/wan/vae.py
   (master, inspected 2026-12-12).
-- Next implementation step: port the required WanVAE architecture into the
-  standalone project without importing ComfyUI, instantiate with the Krea
-  config, and run a strict key-and-shape-only compatibility audit first.
-  Only then load weights and proceed to image encode/decode.
+- The standalone WanVAE port is now in engine/wan_vae.py. Its module names
+  follow the inspected upstream source and it is configured with base_dim=96,
+  z_dim=16, dim_mult=[1,2,4,4], and temporal downsample [False,True,True].
+- debug.py now defaults to a metadata-only strict key/shape audit against this
+  standalone model. It prints compact counts and a few mismatch examples.
+- The loader performs the same strict key and shape audit before strict
+  load_state_dict. No partial loads are permitted.
+- User must run the new audit on their machine. Do not claim compatibility
+  until its [RESULT] reports PASS_STRICT_SCHEMA.
