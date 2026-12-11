@@ -165,3 +165,22 @@ that convention; it must be cross-checked against Krea's pipeline.
   the 4 GB VRAM budget, optimize memory separately without silently
   reverting the VAE to FP16.
 
+
+## FP32 VAE image round-trip PASSED — 2026-12-12
+
+- User confirmed the reconstructed image looks good.
+- Actual GTX 1650 CUDA FP32 run: strict load PASS (126,892,531 parameters),
+  load 0.633 s, encode 0.564 s, decode 0.548 s; total 1.745 s.
+- Input 448x256; latent [1,16,1,32,56].
+- Decoder output finite: 344064/344064; NaN=0; Inf=0.
+- Reconstruction MAE=1.4944 on RGB 0..255; max absolute pixel difference=57.
+- Latent normalization/inverse max error=4.76837158203125e-07.
+- RAM before/after=568.7/1475.2 MB; CUDA peak allocated/reserved
+  =803.0/826.0 MB.
+- FP32 is the validated VAE precision on this GTX 1650. Earlier FP16 run
+  had invalid pixel-cast warning and much worse reconstruction error;
+  do not switch back to FP16 for this VAE.
+- Next milestone: validate the Krea transformer latent normalization and
+  determine the transformer input/output interface. The VAE round-trip alone
+  does not yet prove end-to-end Krea 2 generation compatibility.
+
