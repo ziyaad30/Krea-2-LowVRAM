@@ -6,6 +6,16 @@ Start with the standalone Qwen-Image VAE used by Krea 2 Turbo. The existing
 Qwen3-VL 4B text-encoder integration is already working in the user's
 environment; preserve and reuse it rather than rebuilding the text encoder.
 
+## Local model paths
+
+The Qwen-Image VAE checkpoint is located at:
+
+`C:\Users\User\PycharmProjects\pythonProject\models\vae\qwen_image_vae.safetensors`
+
+The path is defined as `QWEN_IMAGE_VAE_PATH` in
+`management/settings.py`. Keep machine-specific paths in that settings
+module rather than scattering them through the engine.
+
 ## VAE configuration
 
 The architecture and latent-normalization values are stored in
