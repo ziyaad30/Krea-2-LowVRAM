@@ -1,8 +1,8 @@
-"""Reusable Krea 2 diagnostics: Qwen-Image VAE image round-trip.
+"""Reusable Krea 2 diagnostics: strict VAE schema audit and image round-trip.
 
-Run from the repository root in PyCharm. With no arguments, an image picker
-opens. Latents remain in RAM; only the reconstructed PNG and compact report
-are written.
+Run from the repository root in PyCharm. With no arguments, performs a
+metadata-only schema audit. Add --roundtrip to select an image and run encode/decode.
+Latents remain in RAM; only the reconstructed PNG and compact report are written.
 """
 
 from __future__ import annotations
@@ -105,7 +105,8 @@ def inspect_checkpoint():
             view = handle.get_slice(key)
             inventory[key] = tuple(view.get_shape())
 
-    model = build_krea_vae(QWEN_IMAGE_VAE_CONFIG)
+    with torch.device("meta"):
+        model = build_krea_vae(QWEN_IMAGE_VAE_CONFIG)
     expected = {key: tuple(value.shape) for key, value in model.state_dict().items()}
     missing = sorted(set(expected) - set(inventory))
     unexpected = sorted(set(inventory) - set(expected))
