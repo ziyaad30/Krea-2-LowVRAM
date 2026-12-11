@@ -110,9 +110,6 @@ def inspect_checkpoint():
 
     print(f"[FILE] tensors={len(inventory)}")
     print("[GROUPS] " + ", ".join(f"{k}:{v}" for k, v in sorted(roots.items())))
-    print("[TENSORS] key | shape | dtype")
-    for key, shape, dtype in inventory:
-        print(f"[TENSOR] {key} | {shape} | {dtype}")
 
     print("[DIFFUSERS] Building expected state-dict schema on CPU (no checkpoint weights loaded)")
     from diffusers import AutoencoderKLQwenImage
