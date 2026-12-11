@@ -1,8 +1,7 @@
-"""Reusable Krea 2 diagnostics: strict VAE schema audit and image round-trip.
+"""Reusable Krea 2 VAE diagnostics.
 
-Run from the repository root in PyCharm. With no arguments, performs a
-metadata-only schema audit. Add --roundtrip to select an image and run encode/decode.
-Latents remain in RAM; only the reconstructed PNG and compact report are written.
+Press Run in PyCharm to select an image and run the VAE round-trip.
+Latents remain in RAM; only a valid reconstructed PNG and compact report are written.
 """
 
 from __future__ import annotations
@@ -83,6 +82,8 @@ def tensor_from_image(path: Path, device: torch.device, dtype: torch.dtype):
 def save_reconstruction(tensor: torch.Tensor, output_path: Path, original_size):
     frame = tensor[0, :, 0].float().clamp(-1, 1)
     array = ((frame.permute(1, 2, 0).cpu().numpy() + 1.0) * 127.5).round()
+    if not np.isfinite(array).all():
+        raise RuntimeError("Refusing to save reconstruction: decoded image contains NaN or Inf values")
     image = Image.fromarray(array.astype(np.uint8), mode="RGB")
     image = image.crop((0, 0, original_size[0], original_size[1]))
     image.save(output_path)
@@ -133,11 +134,11 @@ def inspect_checkpoint():
 def main():
     parser = argparse.ArgumentParser(description="Qwen-Image VAE round-trip test")
     parser.add_argument("--image", type=Path, help="Input image; opens a picker if omitted")
-    parser.add_argument("--roundtrip", action="store_true", help="Run the VAE image round-trip instead of checkpoint inspection")
+    parser.add_argument("--schema-only", action="store_true", help="Run metadata-only checkpoint schema audit")
     parser.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
     args = parser.parse_args()
 
-    if not args.roundtrip and args.image is None:
+    if args.schema_only:
         inspect_checkpoint()
         return
 
@@ -202,6 +203,28 @@ def main():
     if device.type == "cuda":
         torch.cuda.synchronize()
     decode_seconds = time.perf_counter() - started
+
+    decoded = reconstruction.detach().float()
+    finite_mask = torch.isfinite(decoded)
+    finite_count = int(finite_mask.sum().item())
+    total_count = decoded.numel()
+    if finite_count:
+        finite_values = decoded[finite_mask]
+        decoded_min = float(finite_values.min().item())
+        decoded_max = float(finite_values.max().item())
+    else:
+        decoded_min = decoded_max = None
+    print(
+        f"[DECODE] finite={finite_count}/{total_count} "
+        f"nan={int(torch.isnan(decoded).sum().item())} "
+        f"inf={int(torch.isinf(decoded).sum().item())} "
+        f"finite_min={decoded_min} finite_max={decoded_max}"
+    )
+    if finite_count != total_count:
+        raise RuntimeError(
+            f"Decoder produced non-finite values ({total_count - finite_count}/{total_count}); "
+            "reconstruction PNG was not written"
+        )
 
     output_path = image_path.with_name(image_path.stem + "_qwen_vae_reconstruction.png")
     save_reconstruction(reconstruction, output_path, original_size)
