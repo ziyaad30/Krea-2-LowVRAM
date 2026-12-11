@@ -22,7 +22,10 @@ def load_qwen_image_vae(
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     else:
         device = torch.device(device)
-    dtype = torch.float16 if device.type == "cuda" else torch.float32
+    # Keep the VAE in FP32, including on CUDA. The GTX 1650 FP16 decode
+    # produced invalid pixel values in the first real round-trip; do not
+    # trade numerical stability for the small memory saving here.
+    dtype = torch.float32
 
     print(f"[LOAD] checkpoint={checkpoint}")
     print(f"[LOAD] architecture=Comfy-WanVAE base_dim={QWEN_IMAGE_VAE_CONFIG['base_dim']} z_dim={QWEN_IMAGE_VAE_CONFIG['z_dim']}")
