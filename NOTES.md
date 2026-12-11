@@ -152,3 +152,16 @@ that convention; it must be cross-checked against Krea's pipeline.
   Decoder output is checked for NaN/Inf before saving; invalid PNG output
   is refused and compact finite/range diagnostics are printed.
 
+
+## VAE precision correction — 2026-12-12
+
+- User flagged that the GTX 1650 VAE should not be run in FP16.
+- The first real round-trip loaded and ran the VAE in CUDA FP16 but emitted
+  a NumPy invalid-cast warning during reconstruction. FP16 numerical
+  instability is now a primary suspect, not yet a proven root cause.
+- Changed `load_qwen_image_vae` to use FP32 on both CUDA and CPU.
+  Next PyCharm Run test should report `dtype=torch.float32` and re-check
+  finite decoder output, reconstruction MAE, and peak VRAM. If FP32 exceeds
+  the 4 GB VRAM budget, optimize memory separately without silently
+  reverting the VAE to FP16.
+
