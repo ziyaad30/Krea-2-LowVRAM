@@ -79,6 +79,19 @@ that convention; it must be cross-checked against Krea's pipeline.
 - Keep the user informed about what was changed and what has or has not been
   tested; never claim a local runtime test passed unless it was actually run.
 
+## Strict schema audit result — 2026-12-12
+
+- User ran the updated root `debug.py` in the local Minimax-H3-Modal
+  Python environment against the configured Krea VAE checkpoint.
+- Actual output: checkpoint tensors=194; standalone Comfy-WanVAE model
+  tensors=194; missing=0; unexpected=0; shape_mismatch=0.
+- Result: `PASS_STRICT_SCHEMA`. This confirms exact checkpoint key and
+  tensor-shape compatibility. It does not yet prove successful weight
+  loading, numerical correctness, or image encode/decode.
+- Next test: run `debug.py --roundtrip`, select a representative RGB image,
+  and record strict weight-load, encode/decode, reconstruction quality,
+  elapsed time, RAM, and CUDA peak memory.
+
 ## Latest VAE checkpoint inspection
 
 - User ran the first round-trip diagnostic on the GTX 1650 with PyTorch
