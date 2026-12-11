@@ -132,7 +132,8 @@ def inspect_checkpoint():
     print(f"[COMPARE] unmatched_checkpoint_keys={len(unmatched)} missing_diffusers_keys={len(missing)}")
     print(f"[COMPARE] unmatched_with_shape_candidates={len(candidate_rows)}")
     for key, candidates in candidate_rows[:40]:
-        print(f"[SHAPE_CANDIDATE] {key} -> {", ".join(candidates)}")
+        joined = ", ".join(candidates)
+        print(f"[SHAPE_CANDIDATE] {key} -> {joined}")
     if len(candidate_rows) > 40:
         print(f"[SHAPE_CANDIDATE] ... {len(candidate_rows) - 40} more omitted")
     print("[RESULT] INSPECTION_COMPLETE (no weights loaded; no files written)")
