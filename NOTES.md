@@ -20,28 +20,41 @@ module rather than scattering them through the engine.
 
 The architecture and latent-normalization values are stored in
 `engine/qwen_image_vae_config.py` as `QWEN_IMAGE_VAE_CONFIG`. A separate
-downloaded `config.json` is not required for this project.
+downloaded `config.json` is not required.
 
-Important interface details:
-- VAE latent channel count: `z_dim = 16`.
-- Spatial compression: expected Qwen-Image VAE behavior is 8x; verify against
-  the actual checkpoint and implementation.
-- `latents_mean` and `latents_std` are 16-channel values and must be applied
-  exactly as required by the Krea transformer pipeline.
-- Preserve the source spelling `temperal_downsample`.
+The implementation uses Diffusers' `AutoencoderKLQwenImage` architecture.
+Its image path uses a 5D tensor `[batch, channels, frames, height, width]`;
+a still image is represented as one frame. The VAE encoder returns raw
+posterior latents. Krea/Qwen transformer normalization is a separate
+per-channel transform: `(latent - latents_mean) / latents_std`; reverse it
+before passing latents to the VAE decoder.
 
 ## First milestone — VAE only
 
-1. Load the standalone Qwen-Image VAE checkpoint with the matching architecture.
-2. Encode a real test image.
-3. Keep the latent in RAM only; do not write intermediate latent files.
-4. Decode it and compare reconstruction visually and numerically.
-5. Measure encode/decode time, CPU RAM, and CUDA VRAM.
-6. Verify the exact latent normalization/denormalization convention used by
-   Krea before connecting VAE latents to the transformer.
+1. Load the standalone Qwen-Image VAE checkpoint with strict state-dict
+   matching; do not silently accept missing or unexpected weights.
+2. Run `debug.py` from PyCharm. With no arguments it opens an image picker;
+   alternatively pass `--image path\to\image.png`.
+3. Encode a real test image and keep latents in RAM only.
+4. Decode raw VAE latents and save only the reconstructed PNG.
+5. Compare reconstruction visually and numerically; record timings, CPU RAM,
+   and CUDA VRAM.
+6. Verify transformer normalization against the Krea pipeline before using
+   these latents with the transformer.
 
-A successful image round-trip alone does not prove transformer-compatible
-latent normalization.
+The debug script checks that the configured normalization and inverse are
+numerically reversible. This does not by itself prove the transformer uses
+that convention; it must be cross-checked against Krea's pipeline.
+
+## Current implementation status
+
+- [x] Embedded Qwen-Image VAE configuration.
+- [x] Local VAE checkpoint path.
+- [x] Reusable VAE loader and round-trip diagnostic added.
+- [ ] User-run checkpoint load and image round-trip.
+- [ ] Confirm actual checkpoint key compatibility with Diffusers.
+- [ ] Confirm normalization convention against Krea's transformer pipeline.
+- [ ] Record measured timings and memory from the user's machine.
 
 ## Project constraints
 
