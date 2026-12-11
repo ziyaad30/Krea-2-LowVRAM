@@ -19,6 +19,7 @@ import numpy as np
 import psutil
 import torch
 from PIL import Image
+from safetensors import safe_open
 
 from engine.qwen_image_vae import (
     decode_latents,
@@ -87,11 +88,66 @@ def save_reconstruction(tensor: torch.Tensor, output_path: Path, original_size):
     image.save(output_path)
 
 
+def inspect_checkpoint():
+    """Metadata-only checkpoint audit; does not load tensor payloads."""
+    from management.settings import QWEN_IMAGE_VAE_PATH
+    checkpoint = Path(QWEN_IMAGE_VAE_PATH)
+    if not checkpoint.is_file():
+        raise FileNotFoundError(f"VAE checkpoint not found: {checkpoint}")
+
+    print("[START] Krea 2 Qwen-Image VAE checkpoint inspection")
+    print(f"[CHECKPOINT] {checkpoint}")
+    inventory = []
+    roots = {}
+    with safe_open(str(checkpoint), framework="pt", device="cpu") as handle:
+        for key in handle.keys():
+            view = handle.get_slice(key)
+            shape = list(view.get_shape())
+            dtype = str(view.get_dtype())
+            inventory.append((key, shape, dtype))
+            root = key.split(".", 1)[0]
+            roots[root] = roots.get(root, 0) + 1
+
+    print(f"[FILE] tensors={len(inventory)}")
+    print("[GROUPS] " + ", ".join(f"{k}:{v}" for k, v in sorted(roots.items())))
+    print("[TENSORS] key | shape | dtype")
+    for key, shape, dtype in inventory:
+        print(f"[TENSOR] {key} | {shape} | {dtype}")
+
+    print("[DIFFUSERS] Building expected state-dict schema on CPU (no checkpoint weights loaded)")
+    from diffusers import AutoencoderKLQwenImage
+    from engine.qwen_image_vae import _model_config
+    model = AutoencoderKLQwenImage(**_model_config())
+    expected = model.state_dict()
+    exact = sum(1 for key, _, _ in inventory if key in expected)
+    expected_shapes = {name: list(tensor.shape) for name, tensor in expected.items()}
+    unmatched = [(key, shape) for key, shape, _ in inventory if key not in expected]
+    candidate_rows = []
+    for key, shape in unmatched:
+        candidates = [name for name, target_shape in expected_shapes.items() if target_shape == shape]
+        if candidates:
+            candidate_rows.append((key, candidates[:4]))
+    missing = [key for key in expected if key not in {item[0] for item in inventory}]
+    print(f"[COMPARE] checkpoint_tensors={len(inventory)} diffusers_tensors={len(expected)} exact_key_matches={exact}")
+    print(f"[COMPARE] unmatched_checkpoint_keys={len(unmatched)} missing_diffusers_keys={len(missing)}")
+    print(f"[COMPARE] unmatched_with_shape_candidates={len(candidate_rows)}")
+    for key, candidates in candidate_rows[:40]:
+        print(f"[SHAPE_CANDIDATE] {key} -> {", ".join(candidates)}")
+    if len(candidate_rows) > 40:
+        print(f"[SHAPE_CANDIDATE] ... {len(candidate_rows) - 40} more omitted")
+    print("[RESULT] INSPECTION_COMPLETE (no weights loaded; no files written)")
+    del model, expected, expected_shapes
+
 def main():
     parser = argparse.ArgumentParser(description="Qwen-Image VAE round-trip test")
     parser.add_argument("--image", type=Path, help="Input image; opens a picker if omitted")
+    parser.add_argument("--roundtrip", action="store_true", help="Run the VAE image round-trip instead of checkpoint inspection")
     parser.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
     args = parser.parse_args()
+
+    if not args.roundtrip and args.image is None:
+        inspect_checkpoint()
+        return
 
     image_path = args.image or choose_image()
     if not image_path.is_file():
