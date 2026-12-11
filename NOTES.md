@@ -66,3 +66,33 @@ that convention; it must be cross-checked against Krea's pipeline.
 - Do not impose arbitrary fixed sampler-step limits.
 - Do not modify the separate H3 project/repository.
 - Clearly distinguish inspected facts from tests actually executed.
+
+## Automatic push workflow
+
+- Do not stop to ask the user for permission before pushing routine project
+  changes. When a requested change is ready, commit/push it to the active
+  project repository and branch, then fetch the changed files back and verify
+  the remote contents. Ask only when an action is destructive, ambiguous, or
+  requires a decision the user has not made.
+- Keep the user informed about what was changed and what has or has not been
+  tested; never claim a local runtime test passed unless it was actually run.
+
+## Latest VAE checkpoint inspection
+
+- User ran the first round-trip diagnostic on the GTX 1650 with PyTorch
+  2.9.1+cu126 and CUDA available.
+- Checkpoint load failed before accepting any weights: 194 tensor keys,
+  beginning with conv1.bias, conv1.weight, conv2.bias,
+  decoder.conv1.bias. These are not a direct strict match for the
+  Diffusers AutoencoderKLQwenImage state dict.
+- This is a checkpoint-format/key-layout mismatch, not yet evidence of bad
+  weights or an incompatible architecture. Do not loosen strict loading or
+  partially load tensors.
+- Next diagnostic: inspect safetensors metadata (all key names, shapes,
+  dtypes), compare against the Diffusers model's expected state dict, and
+  report exact-key/shape matches plus shape-compatible candidate mappings.
+  Use metadata-only reads; do not load or write latent tensors. Implement the
+  inspection as a mode in the single reusable root debug.py.
+- Once the mapping is established from actual tensor names/shapes and source
+  implementation, add an explicit deterministic key converter and retain
+  strict post-conversion validation before retrying the round-trip.
