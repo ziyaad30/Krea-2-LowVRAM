@@ -25,7 +25,7 @@ def _save_image(decoded, path: Path, width: int, height: int):
     image.save(path)
 
 
-def generate_image(prompt: str, steps: int = 8, width: int = 256, height: int = 256, trim_block: int = 7, progress=None):
+def generate_image(prompt: str, steps: int = 8, width: int = 256, height: int = 256, progress=None, trim_block: int = 7):
     prompt = prompt.strip()
     if not prompt:
         raise ValueError("Prompt cannot be empty")
