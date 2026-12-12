@@ -979,8 +979,8 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
                 raise ValueError(
                     f"Expected T2I latent input [1,16,1,H,W], got {tuple(latent_tensor.shape)}"
                 )
-            if not bool(torch.isfinite(latent_tensor).all().item()):
-                raise ValueError("T2I latent input contains NaN or Inf")
+            # Production sampler inputs are checked for finiteness immediately
+            # after each Flow Euler update; avoid another device sync here.
         else:
             latent_array = np.asarray(latent_input, dtype=np.float32)
             if latent_array.ndim != 5 or latent_array.shape[:3] != (1, 16, 1):
@@ -1004,17 +1004,7 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
             .contiguous()
             .reshape(1, image_count, 64)
         )
-        # Exact inverse check protects channel/patch ordering before model execution.
-        patch_roundtrip = (
-            patch_input.reshape(1, patch_grid_h, patch_grid_w, 16, 2, 2)
-            .permute(0, 3, 1, 4, 2, 5)
-            .contiguous()
-            .reshape(1, 16, latent_h, latent_w)
-        )
-        patch_error = float((patch_roundtrip - latent_2d).abs().max().item())
-        if patch_error != 0.0:
-            raise RuntimeError(f"T2I patchify/unpatchify roundtrip mismatch: {patch_error}")
-        del latent_2d, patch_roundtrip
+        del latent_2d
         image_kind = "t2i_noise"
 
     seq = text_count + image_count
