@@ -19,12 +19,22 @@ _generation_lock = threading.Lock()
 _state = {
     "running": False, "stage": "idle", "message": "Ready to create",
     "step": 0, "total_steps": 0, "image": None, "error": None,
-    "started_at": None, "elapsed_s": 0,
+    "started_at": None, "elapsed_s": 0, "step_times": [], "eta_s": None,
 }
 
 
 def update_state(values):
     with _state_lock:
+        if values.get("stage") == "sampling" and values.get("step_elapsed_s") is not None:
+            times = _state.setdefault("step_times", [])
+            times.append(float(values["step_elapsed_s"]))
+            del times[:-3]
+            completed = int(values.get("step", 0))
+            total = int(values.get("total_steps", _state.get("total_steps", 0)))
+            average = sum(times) / len(times)
+            _state["eta_s"] = round(average * max(0, total - completed) + 2.0, 1)
+        if values.get("stage") == "complete":
+            _state["eta_s"] = 0.0
         _state.update(values)
         if _state.get("started_at"):
             _state["elapsed_s"] = round(time.time() - _state["started_at"], 1)
@@ -38,7 +48,7 @@ def generation_worker(config):
         update_state({
             "running": True, "stage": "starting", "message": "Preparing generation…",
             "step": 0, "total_steps": config["steps"], "image": None,
-            "error": None, "started_at": time.time(), "elapsed_s": 0,
+            "error": None, "started_at": time.time(), "elapsed_s": 0, "step_times": [], "eta_s": None,
         })
         image_path = generate_image(**config, progress=update_state)
         update_state({"running": False, "stage": "complete", "message": "Generation complete",
@@ -61,6 +71,7 @@ def status():
         snapshot = dict(_state)
     if snapshot.get("started_at") and snapshot["running"]:
         snapshot["elapsed_s"] = round(time.time() - snapshot["started_at"], 1)
+    snapshot.pop("step_times", None)
     return jsonify(snapshot)
 
 
