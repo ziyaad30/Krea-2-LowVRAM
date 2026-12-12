@@ -304,3 +304,11 @@ that convention; it must be cross-checked against Krea's pipeline.
 - Checks numerical equivalence against the full-dequantization reference and reports total time, dequantization/transfer/GEMM time, GPU peak allocation, and host RAM delta.
 - No full model load and no intermediate files. Run `debug.py` with no arguments; `--gguf-tensor-bench` retains the previous one-tensor-at-a-time dtype benchmark.
 - This is an execution-path prototype benchmark, not yet the production transformer loader/kernel.
+
+
+## Next test — parallel tiled GGUF dequantization
+
+- The real Q4_K/Q5_K tiled benchmark passed numerically and reduced GPU peak allocation substantially, but CPU dequantization remained the dominant cost.
+- Added a bounded ThreadPoolExecutor benchmark for 1, 2, 4, and 8 CPU workers, using 256-row tiles from the same real projections. Only one batch of tiles (at most the worker count) is in flight; each tile is checked against a full dequantized reference before release.
+- This isolates whether NumPy/GGUF dequantization benefits from CPU thread-level parallelism without changing the model execution path. It is a benchmark only, not a production optimization.
+- Run `debug.py` with no arguments in PyCharm for this test. Use `--tiled-bench` to repeat the prior GPU tile comparison. No intermediate files are written.
