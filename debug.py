@@ -561,6 +561,81 @@ def benchmark_parallel_tiled_dequant():
 
 
 
+
+def benchmark_shared_tensor_dequantization():
+    """Dequantize every non-block GGUF tensor one at a time and validate it."""
+    from management.settings import KREA_TRANSFORMER_GGUF_PATH
+    from gguf import GGUFReader
+    from gguf.quants import dequantize
+    import gc
+
+    path = Path(KREA_TRANSFORMER_GGUF_PATH)
+    if not path.is_file():
+        raise FileNotFoundError(f"Krea transformer GGUF not found: {path}")
+    reader = GGUFReader(str(path), mode="r")
+    block_pattern = re.compile(r"^blocks\.\d+\.")
+    shared = [t for t in reader.tensors if not block_pattern.match(t.name)]
+    process = psutil.Process(os.getpid())
+    rss_start = process.memory_info().rss
+    peak_rss = rss_start
+    group_stats = {}
+    failures = []
+    started = time.perf_counter()
+
+    for index, tensor in enumerate(shared, 1):
+        name = tensor.name
+        if name.startswith("txtfusion.layerwise_blocks."):
+            group_name = "txtfusion.layerwise"
+        elif name.startswith("txtfusion.refiner_blocks."):
+            group_name = "txtfusion.refiner"
+        elif name == "txtfusion.projector.weight":
+            group_name = "txtfusion.projector"
+        else:
+            group_name = name.split(".", 1)[0]
+        stats = group_stats.setdefault(group_name, {
+            "count": 0, "bytes": 0, "expanded": 0, "ms": 0.0, "finite": True
+        })
+        tensor_started = time.perf_counter()
+        raw = tensor.data
+        if tensor.tensor_type.name.startswith("Q"):
+            array = dequantize(raw, tensor.tensor_type)
+        else:
+            array = np.asarray(raw, dtype=np.float32)
+        array = np.asarray(array)
+        expected_elements = int(np.prod(tensor.shape))
+        valid_shape = array.size == expected_elements
+        finite = bool(np.isfinite(array).all()) if valid_shape else False
+        elapsed_ms = (time.perf_counter() - tensor_started) * 1000.0
+        stats["count"] += 1
+        stats["bytes"] += int(tensor.n_bytes)
+        stats["expanded"] += int(array.nbytes)
+        stats["ms"] += elapsed_ms
+        stats["finite"] = stats["finite"] and finite and valid_shape
+        if not (finite and valid_shape):
+            failures.append(name)
+        peak_rss = max(peak_rss, process.memory_info().rss)
+        del array, raw
+        if index % 10 == 0:
+            gc.collect()
+            print(f"[PROGRESS] shared={index}/{len(shared)} ram_mib={process.memory_info().rss/(1024**2):.0f}", flush=True)
+
+    elapsed = time.perf_counter() - started
+    for group_name, stats in group_stats.items():
+        print(
+            f"[GROUP] {group_name} tensors={stats['count']} "
+            f"packed_mib={stats['bytes']/(1024**2):.1f} "
+            f"expanded_mib={stats['expanded']/(1024**2):.1f} "
+            f"dequant_ms={stats['ms']:.0f} finite={stats['finite']}"
+        )
+    passed = len(shared) == 68 and not failures and all(s["finite"] for s in group_stats.values())
+    print(
+        f"[RESULT] {'PASS' if passed else 'FAIL'}_SHARED_DEQUANT "
+        f"tensors={len(shared)} peak_ram_delta_mib={(peak_rss-rss_start)/(1024**2):.0f} "
+        f"elapsed_s={elapsed:.1f} failures={len(failures)}"
+    )
+    del shared, reader
+    gc.collect()
+
 def inspect_shared_tensor_map():
     """Compact metadata-only audit of shared Krea architecture tensors."""
     from management.settings import KREA_TRANSFORMER_GGUF_PATH
@@ -761,9 +836,14 @@ def main():
     parser.add_argument("--parallel-dequant", action="store_true", help="Benchmark bounded parallel CPU dequantization")
     parser.add_argument("--block-dequant", action="store_true", help="Run the all-28-block tiled projection sweep")
     parser.add_argument("--shared-map", action="store_true", help="Inspect shared transformer tensors without loading weights")
+    parser.add_argument("--shared-dequant", action="store_true", help="Dequantize and validate all shared GGUF tensors sequentially")
     args = parser.parse_args()
 
-    if args.shared_map or (args.image is None and not any((args.schema_only, args.gguf_only, args.dtype_only, args.gguf_tensor_bench, args.tiled_bench, args.parallel_dequant, args.block_dequant))):
+    if args.shared_dequant or (args.image is None and not any((args.schema_only, args.gguf_only, args.dtype_only, args.gguf_tensor_bench, args.tiled_bench, args.parallel_dequant, args.block_dequant, args.shared_map))):
+        benchmark_shared_tensor_dequantization()
+        return
+
+    if args.shared_map:
         inspect_shared_tensor_map()
         return
 
