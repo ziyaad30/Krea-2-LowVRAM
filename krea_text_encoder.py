@@ -24,7 +24,7 @@ MODEL_PATH = Path(
     r"C:\Users\User\PycharmProjects\pythonProject\models\text_encoders\Qwen3VL-4B-Instruct-Q4_K_M.gguf"
 )
 TEST_PROMPT = "A small red bird sitting on a branch in soft morning light."
-MAX_TOKENS = 256
+MAX_TOKENS = 8192
 
 
 
