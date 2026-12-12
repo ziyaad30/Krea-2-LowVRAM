@@ -571,8 +571,6 @@ def benchmark_block_dequantization():
         raise FileNotFoundError(f"Krea transformer GGUF not found: {path}")
     reader = GGUFReader(str(path), mode="r")
     process = psutil.Process(os.getpid())
-    print("[START] Krea complete-block dequantization benchmark")
-    print("[NOTE] One block retained at a time in CPU RAM; no CUDA allocation or files.")
     all_passed = True
 
     for block_id in (0, 10):
