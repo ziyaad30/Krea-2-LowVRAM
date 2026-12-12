@@ -51,7 +51,7 @@
         <div class="steps-line trim-line"><label for="trim-block">TRIM BLOCK INTERVAL</label><div class="step-control"><input id="trim-block" type="number" min="1" step="1" value="7" title="Release cached Windows working-set memory after this many DiT blocks"></div></div>
         <div class="trim-note">Release cached Windows memory every N transformer blocks. Lower values trim more often.</div>
         <div class="render-meta"><span>CFG <b>0.0</b></span><span>SCHEDULER <b>FLOW EULER</b></span><span>SEED <b>42</b></span></div>
-        <button id="generate" class="generate-btn"><span class="btn-star">✳</span><span id="generate-label">GENERATE IMAGE</span><span class="btn-arrow">↗</span></button>
+        <div class="action-row"><button id="generate" class="generate-btn"><span class="btn-star">✳</span><span id="generate-label">GENERATE IMAGE</span><span class="btn-arrow">↗</span></button><button id="cancel-generation" class="cancel-btn" type="button" hidden>CANCEL</button></div>
         <div class="privacy-note"><span class="lock">⌑</span> Runs locally on your machine. Your prompt stays private.</div>
       </section>
       <section class="preview-column">
@@ -79,21 +79,60 @@
 <script>
 const $ = id => document.getElementById(id);
 const prompt = $('prompt'), steps = $('steps'), width = $('width'), height = $('height'), trimBlock = $('trim-block');
-prompt.addEventListener('input', () => $('char-count').textContent = prompt.value.length);
-function selectPreset(w,h){width.value=w;height.value=h;$('image-dimensions').textContent=w+' × '+h+' PX';document.querySelectorAll('.preset').forEach(b=>b.classList.toggle('selected',+b.dataset.w===w&&+b.dataset.h===h));}
+const STORAGE_KEY = 'krea-studio-settings-v1';
+function saveSettings(){
+ try{localStorage.setItem(STORAGE_KEY,JSON.stringify({prompt:prompt.value,width:width.value,height:height.value,steps:steps.value,trim_block:trimBlock.value}));}catch(e){}
+}
+function restoreSettings(){
+ try{
+  const saved=JSON.parse(localStorage.getItem(STORAGE_KEY)||'{}');
+  if(typeof saved.prompt==='string')prompt.value=saved.prompt;
+  if(saved.width!==undefined)width.value=saved.width;
+  if(saved.height!==undefined)height.value=saved.height;
+  if(saved.steps!==undefined)steps.value=saved.steps;
+  if(saved.trim_block!==undefined)trimBlock.value=saved.trim_block;
+ }catch(e){}
+ $('char-count').textContent=prompt.value.length;
+ $('image-dimensions').textContent=width.value+' × '+height.value+' PX';
+ document.querySelectorAll('.preset').forEach(b=>b.classList.toggle('selected',+b.dataset.w===+width.value&&+b.dataset.h===+height.value));
+}
+restoreSettings();
+function selectPreset(w,h){width.value=w;height.value=h;$('image-dimensions').textContent=w+' × '+h+' PX';document.querySelectorAll('.preset').forEach(b=>b.classList.toggle('selected',+b.dataset.w===w&&+b.dataset.h===h));saveSettings();}
 document.querySelectorAll('.preset').forEach(b=>b.addEventListener('click',()=>selectPreset(+b.dataset.w,+b.dataset.h)));
-$('step-minus').onclick=()=>steps.value=Math.max(1,(+steps.value||1)-1);
-$('step-plus').onclick=()=>steps.value=(+steps.value||1)+1;
-width.onchange=height.onchange=()=>{$('image-dimensions').textContent=width.value+' × '+height.value+' PX';document.querySelectorAll('.preset').forEach(b=>b.classList.remove('selected'));};
+$('step-minus').onclick=()=>{steps.value=Math.max(1,(+steps.value||1)-1);saveSettings();};
+$('step-plus').onclick=()=>{steps.value=(+steps.value||1)+1;saveSettings();};
+prompt.addEventListener('input',()=>{$('char-count').textContent=prompt.value.length;saveSettings();});
+[width,height,steps,trimBlock].forEach(el=>el.addEventListener('input',saveSettings));
+[width,height,steps,trimBlock].forEach(el=>el.addEventListener('change',saveSettings));
+width.onchange=height.onchange=()=>{$('image-dimensions').textContent=width.value+' × '+height.value+' PX';document.querySelectorAll('.preset').forEach(b=>b.classList.remove('selected'));saveSettings();};
 let poller=null;
-function setBusy(busy){$('generate').disabled=busy;$('generate-label').textContent=busy?'GENERATING…':'GENERATE IMAGE';$('canvas-overlay').hidden=!busy;$('activity-dot').classList.toggle('active',busy);}
+function setBusy(busy){
+ $('generate').disabled=busy;
+ $('generate-label').textContent=busy?'GENERATING…':'GENERATE IMAGE';
+ $('cancel-generation').hidden=!busy;
+ $('cancel-generation').disabled=false;
+ $('canvas-overlay').hidden=!busy;
+ $('activity-dot').classList.toggle('active',busy);
+}
 async function refresh(){
  const r=await fetch('/api/status');const s=await r.json();
- setBusy(s.running);$('activity-message').textContent=s.message||'Engine standing by';$('activity-stage').textContent=(s.stage||'ready').replaceAll('_',' ').toUpperCase();
- $('step-count').textContent=s.total_steps?(s.step||0)+' / '+s.total_steps:'—';
- $('progress-bar').style.width=s.total_steps?((s.step||0)/s.total_steps*100)+'%':(s.running?'8%':'0%');
- $('elapsed').textContent=fmt(s.elapsed_s||0);$('eta').textContent=s.stage==='complete'?'00:00':s.eta_s==null?(s.running?'Estimating…':'—'):fmt(s.eta_s);$('canvas-status').textContent=s.running?'RENDERING':s.stage==='complete'?'RENDER COMPLETE':s.stage==='error'?'RENDER ERROR':'AWAITING INPUT';
- $('overlay-title').textContent=s.stage==='sampling'?'SAMPLING':'GENERATING';$('overlay-subtitle').textContent=s.message||'Working…';
+ setBusy(s.running);
+ if(s.stage==='cancelling')$('cancel-generation').disabled=true;
+ $('activity-message').textContent=s.message||'Engine standing by';
+ $('activity-stage').textContent=s.stage==='denoising'?'DENOISING':(s.stage||'ready').replaceAll('_',' ').toUpperCase();
+ if(s.total_blocks){
+  const done=s.denoising_completed||0;
+  $('step-count').textContent=done+' / '+s.total_blocks+' BLOCKS · STEP '+(s.current_step||1)+'/'+s.total_steps+' · BLOCK '+(s.current_block||0)+'/28';
+  $('progress-bar').style.width=(done/s.total_blocks*100)+'%';
+ }else{
+  $('step-count').textContent=s.total_steps?(s.step||0)+' / '+s.total_steps:'—';
+  $('progress-bar').style.width=s.total_steps?((s.step||0)/s.total_steps*100)+'%':(s.running?'8%':'0%');
+ }
+ $('elapsed').textContent=fmt(s.elapsed_s||0);
+ $('eta').textContent=s.stage==='complete'?'00:00':s.stage==='cancelling'?'Cancelling…':s.eta_s==null?(s.running?'Estimating…':'—'):fmt(s.eta_s);
+ $('canvas-status').textContent=s.running?'RENDERING':s.stage==='complete'?'RENDER COMPLETE':s.stage==='cancelled'?'CANCELLED':s.stage==='error'?'RENDER ERROR':'AWAITING INPUT';
+ $('overlay-title').textContent=s.stage==='denoising'?'DENOISING':'GENERATING';
+ $('overlay-subtitle').textContent=s.message||'Working…';
  $('error-message').hidden=!s.error;$('error-message').textContent=s.error||'';
  if(s.image){document.querySelector('.empty-art').hidden=true;$('result-image').src=s.image+'?t='+Date.now();$('result-image').hidden=false;$('open-image').href=s.image;$('open-image').hidden=false;}
  if(!s.running&&poller){clearInterval(poller);poller=null;}
@@ -101,9 +140,14 @@ async function refresh(){
 function fmt(sec){const m=Math.floor(sec/60),s=Math.floor(sec%60);return String(m).padStart(2,'0')+':'+String(s).padStart(2,'0');}
 $('generate').onclick=async()=>{
  const payload={prompt:prompt.value,steps:+steps.value,width:+width.value,height:+height.value,trim_block:+trimBlock.value};
- $('error-message').hidden=true;
- try{const r=await fetch('/api/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const d=await r.json();if(!r.ok)throw Error(d.error||'Could not start generation');$('result-image').hidden=true;$('open-image').hidden=true;await refresh();if(!poller)poller=setInterval(refresh,1000);}
+ saveSettings();$('error-message').hidden=true;
+ try{const r=await fetch('/api/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const d=await r.json();if(!r.ok)throw Error(d.error||'Could not start generation');$('result-image').hidden=true;$('open-image').hidden=true;await refresh();if(!poller)poller=setInterval(refresh,500);}
  catch(e){$('error-message').hidden=false;$('error-message').textContent=e.message;}
+};
+$('cancel-generation').onclick=async()=>{
+ $('cancel-generation').disabled=true;
+ try{const r=await fetch('/api/cancel',{method:'POST'});const d=await r.json();if(!r.ok)throw Error(d.error||'Could not cancel generation');await refresh();}
+ catch(e){$('cancel-generation').disabled=false;$('error-message').hidden=false;$('error-message').textContent=e.message;}
 };
 refresh();
 async function refreshResources(){
