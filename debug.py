@@ -562,7 +562,7 @@ def benchmark_parallel_tiled_dequant():
 
 
 def inspect_shared_tensor_map():
-    """Metadata-only architecture audit of every tensor outside the 28 image blocks."""
+    """Compact metadata-only audit of tensors outside the 28 transformer blocks."""
     from management.settings import KREA_TRANSFORMER_GGUF_PATH
     from gguf import GGUFReader
 
@@ -571,7 +571,9 @@ def inspect_shared_tensor_map():
         raise FileNotFoundError(f"Krea transformer GGUF not found: {path}")
 
     reader = GGUFReader(str(path), mode="r")
-    shared = [t for t in reader.tensors if not re.match(r"^blocks\\.\\d+\\.", t.name)]
+    block_pattern = re.compile(r"^blocks\.\d+\.")
+    fusion_pattern = re.compile(r"^txtfusion\.layerwise_blocks\.(\d+)\.(.+)$")
+    shared = [t for t in reader.tensors if not block_pattern.match(t.name)]
     groups = {}
     fusion_layers = {}
     other = []
@@ -580,35 +582,32 @@ def inspect_shared_tensor_map():
         entry = groups.setdefault(prefix, {"count": 0, "bytes": 0})
         entry["count"] += 1
         entry["bytes"] += int(tensor.n_bytes)
-        match = re.match(r"^txtfusion\\.layerwise_blocks\\.(\\d+)\\.(.+)$", tensor.name)
+        match = fusion_pattern.match(tensor.name)
         if match:
             layer_id, suffix = int(match.group(1)), match.group(2)
-            fusion_layers.setdefault(layer_id, []).append((suffix, tuple(int(v) for v in tensor.shape), tensor.tensor_type.name))
-        elif prefix != "txtfusion":
+            fusion_layers.setdefault(layer_id, []).append(
+                (suffix, tuple(int(v) for v in tensor.shape), tensor.tensor_type.name)
+            )
+        else:
             other.append(tensor)
 
     total_bytes = sum(int(t.n_bytes) for t in shared)
-    print("[START] Krea shared architecture audit (metadata only)")
-    print(f"[SHARED] tensors={len(shared)} payload_mib={total_bytes/(1024**2):.1f}")
-    for prefix, entry in sorted(groups.items(), key=lambda item: item[1]["bytes"], reverse=True):
-        print(f"[GROUP] {prefix} tensors={entry['count']} mib={entry['bytes']/(1024**2):.1f}")
-
     layer_ids = sorted(fusion_layers)
-    signatures = []
-    for layer_id in layer_ids:
-        entries = sorted(fusion_layers[layer_id])
-        signature = tuple((name, shape, qtype) for name, shape, qtype in entries)
-        signatures.append(signature)
-        dims = sorted({dim for _, shape, _ in entries for dim in shape})
-        print(f"[TXT_LAYER] id={layer_id} tensors={len(entries)} dims={dims} schema_match_pending")
+    signatures = [
+        tuple(sorted(entries))
+        for _, entries in sorted(fusion_layers.items())
+    ]
     contiguous = bool(layer_ids) and layer_ids == list(range(layer_ids[0], layer_ids[-1] + 1))
     same_schema = bool(signatures) and all(sig == signatures[0] for sig in signatures[1:])
-    print(f"[TXT_FUSION] layers={len(layer_ids)} ids={layer_ids} contiguous={contiguous} identical_layer_schema={same_schema}")
-    for tensor in sorted(other, key=lambda t: t.name):
-        print(f"[SHARED_TENSOR] {tensor.name} shape={tuple(int(v) for v in tensor.shape)} type={tensor.tensor_type.name} mib={int(tensor.n_bytes)/(1024**2):.2f}")
-
+    print(f"[SHARED] tensors={len(shared)} mib={total_bytes/(1024**2):.1f}")
+    for prefix, entry in sorted(groups.items(), key=lambda item: item[1]["bytes"], reverse=True):
+        print(f"[GROUP] {prefix} n={entry['count']} mib={entry['bytes']/(1024**2):.1f}")
+    print(f"[TXT_FUSION] layers={len(layer_ids)} ids={layer_ids} contiguous={contiguous} same_schema={same_schema}")
+    for layer_id in layer_ids:
+        print(f"[TXT_LAYER] {layer_id} tensors={len(fusion_layers[layer_id])}")
+    print(f"[NONFUSION] tensors={len(other)} names={','.join(t.name for t in sorted(other, key=lambda x: x.name))}")
     passed = len(shared) == 68 and contiguous and same_schema and len(other) == 19
-    print(f"[RESULT] {'PASS' if passed else 'FAIL'}_SHARED_ARCHITECTURE tensors={len(shared)} fusion_layers={len(layer_ids)} nonfusion={len(other)} metadata_only=True")
+    print(f"[RESULT] {'PASS' if passed else 'FAIL'}_SHARED_ARCHITECTURE")
     del shared, reader
 
 
