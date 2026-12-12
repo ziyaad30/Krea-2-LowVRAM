@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 import time
 import traceback
@@ -131,6 +132,67 @@ def inspect_checkpoint():
 
 
 
+
+def inspect_transformer_gguf():
+    """Metadata-only GGUF inventory. Tensor payloads remain memory-mapped and untouched."""
+    from management.settings import KREA_TRANSFORMER_GGUF_PATH
+    path = Path(KREA_TRANSFORMER_GGUF_PATH)
+    if not path.is_file():
+        raise FileNotFoundError(f"Krea transformer GGUF not found: {path}")
+    try:
+        from gguf import GGUFReader
+    except ImportError as exc:
+        raise RuntimeError("GGUF reader is not installed. Install project requirements (gguf package), then press Run again.") from exc
+    print("[START] Krea 2 Turbo GGUF metadata inspection")
+    print(f"[FILE] {path}")
+    print(f"[SIZE] {path.stat().st_size / (1024 ** 3):.3f} GiB")
+    reader = GGUFReader(str(path), mode="r")
+    fields, tensors = reader.fields, reader.tensors
+    def metadata_value(key):
+        field = fields.get(key)
+        if field is None: return None
+        try:
+            value = field.contents()
+            if isinstance(value, list) and len(value) > 12: return f"<array length={len(value)}>"
+            value = str(value)
+            return value if len(value) <= 180 else value[:177] + "..."
+        except Exception: return "<unreadable>"
+    preferred = ["general.architecture", "general.name", "general.file_type", "general.quantization_version"]
+    architecture = metadata_value("general.architecture")
+    if architecture:
+        prefix = architecture + "."
+        preferred.extend(key for key in fields if key.startswith(prefix) and re.search(
+            r"(block_count|embedding_length|feed_forward_length|attention\.head_count|head_count|context_length|expert_count|expert_used_count|projection_dim|patch_size|in_channels|out_channels)", key))
+    print(f"[GGUF] version={metadata_value('GGUF.version')} metadata_fields={len(fields)} tensors={len(tensors)}")
+    for key in dict.fromkeys(preferred):
+        value = metadata_value(key)
+        if value is not None: print(f"[META] {key}={value}")
+    type_bytes, type_counts, block_counts, block_bytes = {}, {}, {}, {}
+    pattern = re.compile(r"(?:blk|block|layers|transformer_blocks|double_blocks|single_blocks)\.(\d+)(?:\.|$)")
+    total_tensor_bytes = 0
+    for tensor in tensors:
+        qtype, size = tensor.tensor_type.name, int(tensor.n_bytes)
+        type_bytes[qtype] = type_bytes.get(qtype, 0) + size
+        type_counts[qtype] = type_counts.get(qtype, 0) + 1
+        total_tensor_bytes += size
+        match = pattern.search(tensor.name)
+        if match:
+            idx = int(match.group(1))
+            block_counts[idx] = block_counts.get(idx, 0) + 1
+            block_bytes[idx] = block_bytes.get(idx, 0) + size
+    print(f"[TENSORS] payload_bytes={total_tensor_bytes} payload_gib={total_tensor_bytes / (1024 ** 3):.3f}")
+    print("[QUANT] " + ", ".join(f"{name}: {count} tensors, {type_bytes[name] / (1024 ** 2):.1f} MiB" for name, count in sorted(type_counts.items(), key=lambda item: type_bytes[item[0]], reverse=True)))
+    if block_counts:
+        ids = sorted(block_counts)
+        print(f"[BLOCKS] detected={len(ids)} index_range={ids[0]}..{ids[-1]} tensors_per_block_min={min(block_counts.values())} max={max(block_counts.values())}")
+        largest = sorted(block_bytes.items(), key=lambda item: item[1], reverse=True)[:3]
+        print("[BLOCK_MEMORY] largest=" + ", ".join(f"block_{idx}:{size / (1024 ** 2):.1f}MiB" for idx, size in largest))
+    else:
+        print("[BLOCKS] no standard block-index naming pattern detected; names need architecture-specific grouping")
+    print("[TENSOR_SAMPLE] " + " | ".join(f"{t.name} {tuple(int(v) for v in t.shape)} {t.tensor_type.name}" for t in tensors[:8]))
+    print("[RESULT] PASS_GGUF_METADATA_ONLY (no model weights loaded; no files written)")
+    del tensors, reader
+
 def main():
     parser = argparse.ArgumentParser(description="Qwen-Image VAE round-trip test")
     parser.add_argument("--image", type=Path, help="Input image; opens a picker if omitted")
@@ -142,7 +204,11 @@ def main():
         inspect_checkpoint()
         return
 
-    image_path = args.image or choose_image()
+    if args.image is None:
+        inspect_transformer_gguf()
+        return
+
+    image_path = args.image
     if not image_path.is_file():
         raise FileNotFoundError(f"Input image not found: {image_path}")
 
