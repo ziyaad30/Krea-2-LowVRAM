@@ -403,3 +403,21 @@ that convention; it must be cross-checked against Krea's pipeline.
   layers from this one output.
 - User-run diagnostic: `PASS_FINAL_TOKEN_EMBEDDINGS`; layer output probe
   available and distinct. No twelve-layer capture test has passed yet.
+
+
+### MiniMax-H3 repository reference checked — 2026-12-12
+
+- Checked `ziyaad30/my-h3-tests`, especially
+  `ComfyUI-H3/h3_text_encoder.py` and its low-level extraction call.
+  This is the authoritative Python-side reference for the custom
+  `llama_get_layer_output(ctx, token_count*, embedding_width*)` ABI and
+  copying the returned FP32 token matrix.
+- The H3 call site confirms the API was deliberately used for Qwen hidden
+  features in the H3 conditioning pipeline. The current native function
+  docstring identifies its captured tensor as Qwen3-VL block-24 output.
+- The inspected H3 repository provides the Python integration/call-site
+  reference; it does not expose the native C/C++ implementation of the
+  modified llama.cpp function in the inspected tracked source. The native
+  extension/build source still needs to be located before implementing
+  multi-layer capture. Reuse the H3 API and integration as reference; do not
+  change the working H3 project.
