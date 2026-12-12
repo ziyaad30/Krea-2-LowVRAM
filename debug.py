@@ -499,7 +499,7 @@ def benchmark_tiled_gguf_execution():
 
 
 def benchmark_parallel_tiled_dequant():
-    """Measure bounded parallel CPU dequantization of real GGUF row tiles."""
+    """Find a practical CPU worker/tile-size combination for real GGUF weights."""
     from concurrent.futures import ThreadPoolExecutor
     from management.settings import KREA_TRANSFORMER_GGUF_PATH
     from gguf import GGUFReader
@@ -517,40 +517,47 @@ def benchmark_parallel_tiled_dequant():
         raise RuntimeError("Could not locate representative Q4_K/Q5_K projections.")
 
     process = psutil.Process(os.getpid())
-    print("[START] Krea parallel tiled dequantization benchmark")
-    print("[NOTE] CPU-only test; bounded in-flight tiles; no GPU tensors or files.")
+    print("[START] Krea tiled dequant tuning benchmark")
+    print("[NOTE] 3 repeats; workers=1/2/4; tile_rows=128/256/512; bounded in-flight tiles.")
     passed_all = True
     for tensor in tensors:
         raw = tensor.data
         reference = dequantize(raw, tensor.tensor_type)
-        tile_rows = 256
-        ranges = [(i, min(i + tile_rows, raw.shape[0])) for i in range(0, raw.shape[0], tile_rows)]
-        print(f"[TENSOR] {tensor.name} {tensor.tensor_type.name} rows={raw.shape[0]} tile_rows={tile_rows}")
-        for workers in (1, 2, 4, 8):
-            rss_start = process.memory_info().rss / (1024 ** 2)
-            rss_peak = rss_start
-            max_error = 0.0
-            started = time.perf_counter()
-            with ThreadPoolExecutor(max_workers=workers) as pool:
-                for offset in range(0, len(ranges), workers):
-                    batch = ranges[offset:offset + workers]
-                    futures = [
-                        pool.submit(dequantize, raw[a:b], tensor.tensor_type)
-                        for a, b in batch
-                    ]
-                    for (a, b), future in zip(batch, futures):
-                        tile = future.result()
-                        err = float(np.max(np.abs(tile - reference[a:b])))
-                        max_error = max(max_error, err)
-                        rss_peak = max(rss_peak, process.memory_info().rss / (1024 ** 2))
-                        del tile
-            elapsed_ms = (time.perf_counter() - started) * 1000.0
-            passed = max_error <= 1e-6
-            passed_all = passed_all and passed
-            print(f"[RUN] workers={workers} total_ms={elapsed_ms:.1f} host_peak_delta_mib={rss_peak-rss_start:.1f} max_err={max_error:.3g} {'PASS' if passed else 'FAIL'}")
+        print(f"[TENSOR] {tensor.name} {tensor.tensor_type.name}")
+        best = None
+        for tile_rows in (128, 256, 512):
+            ranges = [(i, min(i + tile_rows, raw.shape[0])) for i in range(0, raw.shape[0], tile_rows)]
+            for workers in (1, 2, 4):
+                rss_start = process.memory_info().rss / (1024 ** 2)
+                rss_peak = rss_start
+                max_error = 0.0
+                samples = []
+                with ThreadPoolExecutor(max_workers=workers) as pool:
+                    for _repeat in range(3):
+                        started = time.perf_counter()
+                        for offset in range(0, len(ranges), workers):
+                            batch = ranges[offset:offset + workers]
+                            futures = [
+                                pool.submit(dequantize, raw[a:b], tensor.tensor_type)
+                                for a, b in batch
+                            ]
+                            for (a, b), future in zip(batch, futures):
+                                tile = future.result()
+                                max_error = max(max_error, float(np.max(np.abs(tile - reference[a:b]))))
+                                rss_peak = max(rss_peak, process.memory_info().rss / (1024 ** 2))
+                                del tile
+                        samples.append((time.perf_counter() - started) * 1000.0)
+                median_ms = float(np.median(samples))
+                passed = max_error <= 1e-6
+                passed_all = passed_all and passed
+                candidate = (median_ms, workers, tile_rows)
+                if best is None or candidate[0] < best[0]:
+                    best = candidate
+                print(f"[RUN] tile={tile_rows} workers={workers} median_ms={median_ms:.1f} host_peak_delta_mib={rss_peak-rss_start:.1f} err={max_error:.3g} {'PASS' if passed else 'FAIL'}")
+        print(f"[BEST] tile={best[2]} workers={best[1]} median_ms={best[0]:.1f}")
         del reference
     del reader
-    print(f"[RESULT] {'PASS' if passed_all else 'FAIL'}_PARALLEL_TILED_DEQUANT (Q4_K/Q5_K; bounded memory; no files written)")
+    print(f"[RESULT] {'PASS' if passed_all else 'FAIL'}_TILED_DEQUANT_TUNING (Q4_K/Q5_K; no files written)")
 
 def main():
     parser = argparse.ArgumentParser(description="Krea 2 diagnostics and transformer benchmarks")
