@@ -508,3 +508,13 @@ that convention; it must be cross-checked against Krea's pipeline.
   fusion, refiner, and caption projector, then run the complete conditioning
   path using the captured real `(18,12,2560)` input. Do not substitute
   random/synthetic weights for the learned checkpoint parameters.
+
+
+## Real Qwen3-VL conditioning connected to learned Krea text path — 2026-12-12
+
+- User-run Krea chat-template diagnostic passed: 52 full tokens, measured 34-token system/user-header prefix, exact prefix token alignment, and 12/12 native Qwen3-VL layer captures.
+- The resulting prompt conditioning is real user-prompt content with shape [18,12,2560], finite, after removing the verified 34-token prefix.
+- User-run GGUF text-weight audit passed. It identified the learned layerwise fusion, 12:1 projector, refiner, and caption MLP weights in the actual Krea Q4_K_M GGUF.
+- Updated the existing shared-projection execution path to accept a real [sequence,12,2560] tensor instead of only synthetic taps. The text encoder now passes its in-memory captured tensor directly into that path; no intermediate tensor files are written.
+- The run still validates all shared projection matrices and executes both learned layerwise blocks, the learned projector, both refiner blocks, and txtmlp. It prints whether the conditioning input is real or synthetic.
+- Pending user-run validation: the complete real-Qwen-to-Krea-conditioning chain. This is not yet an end-to-end image generation test.
