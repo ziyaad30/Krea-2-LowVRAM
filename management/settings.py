@@ -6,3 +6,8 @@ from pathlib import Path
 QWEN_IMAGE_VAE_PATH = Path(
     r"C:\Users\User\PycharmProjects\pythonProject\models\vae\qwen_image_vae.safetensors"
 )
+
+# Quantized Krea 2 Turbo diffusion transformer.
+KREA_TRANSFORMER_GGUF_PATH = Path(
+    r"C:\Users\User\PycharmProjects\pythonProject\models\diffusion_models\Krea-2-Turbo-Q4_K_M.gguf"
+)
