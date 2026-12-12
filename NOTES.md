@@ -644,3 +644,12 @@ that convention; it must be cross-checked against Krea's pipeline.
 - ETA uses measured sampler-step durations (rolling average of the latest three completed steps), plus a small final VAE allowance. It displays “Estimating…” until the first sampling step completes and updates after each subsequent step.
 - The progress bar and step count continue to reflect completed DiT sampling steps. ETA is approximate; initial Qwen/model setup is not included in its per-step rate.
 - Runtime validation remains pending on the user’s machine.
+
+
+## User-configurable DiT memory trimming — 2026-12-12
+
+- Exposed Trim Block Interval in the Studio render controls, defaulting to 7 transformer blocks.
+- The selected positive integer is passed from the Flask request through `generate_image` to `benchmark_dit_stack`; Windows `EmptyWorkingSet` is invoked after each configured interval and at the end of the 28-block stack.
+- Lower values (for example 1, 2, or 3) trim the Windows process working set more frequently. The setting has no arbitrary upper limit; values above 28 effectively trim at the end of the stack only.
+- This controls Windows resident working-set trimming, not CUDA tensor allocation. It may reduce reported/system RAM residency but does not guarantee lower VRAM use or lower total memory demand.
+- Runtime memory impact still needs to be measured by the user on the GTX 1650 system.
