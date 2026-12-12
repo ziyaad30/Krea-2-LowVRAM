@@ -558,3 +558,12 @@ that convention; it must be cross-checked against Krea's pipeline.
 - The Qwen encoder still runs in its isolated spawned process; Torch/Krea diagnostics are imported only after that worker exits.
 - Remote source wiring and static content checks completed. **The new real-image VAE-to-DiT path has not yet been run on the user's Windows/PyCharm environment.**
 - Next user run: pull main and run `krea_debug.py`; choose a moderate image (e.g. 448x256 or 512x320) when prompted. Report only `[FAIL]`, `[VAE]`, `[DIT_INPUT]`, and final `[RESULT]` lines if anything fails.
+
+
+## Correction: Krea is text-to-image — 2026-12-12
+
+- The previous real-image VAE encoder path was incorrect for the intended Krea 2 Turbo workflow and is not the launcher workflow.
+- `krea_debug.py` now starts from deterministic Gaussian latent noise for a 256x256 T2I diagnostic. It does not open or encode an input image.
+- Real Qwen prompt conditioning is passed alongside the noise latent to the real 28-block DiT. The latent is patchified and the DiT output is unpatchified and checked for finite values.
+- This remains a single diagnostic forward pass, not a completed diffusion sampler or generated image. Next implementation work is the correct Krea sampling/scheduler update across the configurable 4–8-step range, followed by latent denormalization and VAE decode.
+- Remote source was updated and fetched back for verification; Windows/PyCharm runtime validation is pending.
