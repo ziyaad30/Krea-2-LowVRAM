@@ -832,6 +832,120 @@ def benchmark_shared_projection_execution():
     torch.cuda.empty_cache()
     gc.collect()
 
+
+def benchmark_single_dit_block():
+    """Execute one real Krea DiT block end-to-end with GGUF weights."""
+    from management.settings import KREA_TRANSFORMER_GGUF_PATH
+    from gguf import GGUFReader
+    from gguf.quants import dequantize
+    import gc
+
+    if not torch.cuda.is_available():
+        raise RuntimeError("Single DiT block execution requires CUDA.")
+    path = Path(KREA_TRANSFORMER_GGUF_PATH)
+    if not path.is_file():
+        raise FileNotFoundError(f"Krea transformer GGUF not found: {path}")
+    print("[START] Krea real single-block forward (FP32)")
+    reader = GGUFReader(str(path), mode="r")
+    prefix = "blocks.0."
+    tensors = {t.name[len(prefix):]: t for t in reader.tensors if t.name.startswith(prefix)}
+    expected = {
+        "mod.lin", "prenorm.scale", "postnorm.scale",
+        "attn.qknorm.qnorm.scale", "attn.qknorm.knorm.scale",
+        "attn.gate.weight", "attn.wq.weight", "attn.wk.weight",
+        "attn.wv.weight", "attn.wo.weight",
+        "mlp.gate.weight", "mlp.up.weight", "mlp.down.weight",
+    }
+    if set(tensors) != expected:
+        raise RuntimeError(f"Block 0 schema mismatch: expected={len(expected)} actual={len(tensors)}")
+    device = torch.device("cuda")
+    torch.cuda.empty_cache()
+    gc.collect()
+    torch.cuda.reset_peak_memory_stats(device)
+    weights = {}
+    load_started = time.perf_counter()
+    for name, tensor in tensors.items():
+        if len(tensor.shape) == 2:
+            arr = np.array(dequantize(tensor.data, tensor.tensor_type), dtype=np.float32, order="C", copy=True)
+        else:
+            arr = np.array(tensor.data, dtype=np.float32, order="C", copy=True)
+        weights[name] = torch.from_numpy(arr).to(device=device)
+        del arr
+    torch.cuda.synchronize()
+    load_ms = (time.perf_counter() - load_started) * 1000.0
+    expected_shapes = {
+        "attn.wq.weight": (6144, 6144), "attn.wk.weight": (1536, 6144),
+        "attn.wv.weight": (1536, 6144), "attn.gate.weight": (6144, 6144),
+        "attn.wo.weight": (6144, 6144), "mlp.gate.weight": (16384, 6144),
+        "mlp.up.weight": (16384, 6144), "mlp.down.weight": (6144, 16384),
+    }
+    for name, shape in expected_shapes.items():
+        if tuple(weights[name].shape) != shape:
+            raise RuntimeError(f"{name} logical shape={tuple(weights[name].shape)} expected={shape}")
+
+    def linear(x, name):
+        return torch.nn.functional.linear(x, weights[name])
+
+    def rms(x, scale):
+        x32 = x.float()
+        y = x32 * torch.rsqrt(x32.square().mean(dim=-1, keepdim=True) + 1.0e-5)
+        return (y * (weights[scale].float() + 1.0)).to(x.dtype)
+
+    positions = np.zeros((16, 3), dtype=np.float64)
+    gh, gw = np.meshgrid(np.arange(2), np.arange(4), indexing="ij")
+    positions[8:, 1] = gh.reshape(-1)
+    positions[8:, 2] = gw.reshape(-1)
+    cos_parts, sin_parts = [], []
+    for axis, dim in enumerate((32, 48, 48)):
+        freq = 1.0 / (1000.0 ** (np.arange(0, dim, 2, dtype=np.float64) / dim))
+        angle = positions[:, axis:axis + 1] * freq[None, :]
+        cos_parts.append(np.repeat(np.cos(angle), 2, axis=-1))
+        sin_parts.append(np.repeat(np.sin(angle), 2, axis=-1))
+    cos = torch.tensor(np.concatenate(cos_parts, axis=-1), device=device)[None, None]
+    sin = torch.tensor(np.concatenate(sin_parts, axis=-1), device=device)[None, None]
+
+    try:
+        x = torch.randn((1, 16, 6144), device=device, dtype=torch.float32) * 0.02
+        tvec = torch.randn((1, 1, 36864), device=device, dtype=torch.float32) * 0.01
+        mod = tvec + weights["mod.lin"].view(1, 1, 36864)
+        prescale, preshift, pregate, postscale, postshift, postgate = mod.chunk(6, dim=-1)
+        started = time.perf_counter()
+        h = (1.0 + prescale) * rms(x, "prenorm.scale") + preshift
+        q = linear(h, "attn.wq.weight").view(1, 16, 48, 128).transpose(1, 2)
+        k = linear(h, "attn.wk.weight").view(1, 16, 12, 128).transpose(1, 2)
+        v = linear(h, "attn.wv.weight").view(1, 16, 12, 128).transpose(1, 2)
+        q = rms(q, "attn.qknorm.qnorm.scale")
+        k = rms(k, "attn.qknorm.knorm.scale")
+        q_pair = q.reshape(1, 48, 16, 64, 2)
+        k_pair = k.reshape(1, 12, 16, 64, 2)
+        q_rot = torch.stack((-q_pair[..., 1], q_pair[..., 0]), dim=-1).flatten(-2)
+        k_rot = torch.stack((-k_pair[..., 1], k_pair[..., 0]), dim=-1).flatten(-2)
+        q = q.float() * cos + q_rot.float() * sin
+        k = k.float() * cos + k_rot.float() * sin
+        k = k.repeat_interleave(4, dim=1)
+        v = v.repeat_interleave(4, dim=1)
+        attn = torch.nn.functional.scaled_dot_product_attention(q, k, v, dropout_p=0.0, is_causal=False)
+        attn = attn.transpose(1, 2).contiguous().view(1, 16, 6144)
+        attn = attn * torch.sigmoid(linear(h, "attn.gate.weight"))
+        x = x + pregate * linear(attn, "attn.wo.weight")
+        h = (1.0 + postscale) * rms(x, "postnorm.scale") + postshift
+        hidden = torch.nn.functional.silu(linear(h, "mlp.gate.weight")) * linear(h, "mlp.up.weight")
+        x = x + postgate * linear(hidden, "mlp.down.weight")
+        torch.cuda.synchronize()
+        forward_ms = (time.perf_counter() - started) * 1000.0
+        finite = bool(torch.isfinite(x).all().item())
+        peak = torch.cuda.max_memory_allocated(device) / (1024 ** 2)
+        print(f"[DIT_BLOCK] id=0 sequence=16 heads=48 kv_heads=12 load_ms={load_ms:.0f} forward_ms={forward_ms:.0f} output={tuple(x.shape)} finite={finite} peak_vram_mib={peak:.0f} {'PASS' if finite else 'FAIL'}")
+        if not finite:
+            raise RuntimeError("Krea block 0 produced non-finite values.")
+        print("[RESULT] PASS_SINGLE_DIT_BLOCK real_weights=13/13 attention=GQA+RoPE mlp=SwiGLU")
+    finally:
+        weights.clear()
+        del tensors, reader
+        torch.cuda.empty_cache()
+        gc.collect()
+
+
 def inspect_shared_tensor_map():
     """Compact metadata-only audit of shared Krea architecture tensors."""
     from management.settings import KREA_TRANSFORMER_GGUF_PATH
@@ -1033,11 +1147,21 @@ def main():
     parser.add_argument("--block-dequant", action="store_true", help="Run the all-28-block tiled projection sweep")
     parser.add_argument("--shared-map", action="store_true", help="Inspect shared transformer tensors without loading weights")
     parser.add_argument("--shared-dequant", action="store_true", help="Dequantize and validate all shared GGUF tensors sequentially")
-    parser.add_argument("--shared-projections", action="store_true", help="Execute every shared 2D projection using tiled CUDA weights")
+    parser.add_argument("--shared-projections", action="store_true", help="Execute shared projections and text conditioning")
+    parser.add_argument("--dit-block", action="store_true", help="Execute one real Krea transformer block")
     args = parser.parse_args()
 
-    if args.shared_projections or (args.image is None and not any((args.schema_only, args.gguf_only, args.dtype_only, args.gguf_tensor_bench, args.tiled_bench, args.parallel_dequant, args.block_dequant, args.shared_map, args.shared_dequant))):
+    if args.shared_projections:
         benchmark_shared_projection_execution()
+        return
+
+    if args.dit_block:
+        benchmark_single_dit_block()
+        return
+
+    if args.image is None and not any((args.schema_only, args.gguf_only, args.dtype_only, args.gguf_tensor_bench, args.tiled_bench, args.parallel_dequant, args.block_dequant, args.shared_map, args.shared_dequant, args.dit_block)):
+        benchmark_shared_projection_execution()
+        benchmark_single_dit_block()
         return
 
     if args.shared_dequant:
