@@ -312,3 +312,11 @@ that convention; it must be cross-checked against Krea's pipeline.
 - Added a bounded ThreadPoolExecutor benchmark for 1, 2, 4, and 8 CPU workers, using 256-row tiles from the same real projections. Only one batch of tiles (at most the worker count) is in flight; each tile is checked against a full dequantized reference before release.
 - This isolates whether NumPy/GGUF dequantization benefits from CPU thread-level parallelism without changing the model execution path. It is a benchmark only, not a production optimization.
 - Run `debug.py` with no arguments in PyCharm for this test. Use `--tiled-bench` to repeat the prior GPU tile comparison. No intermediate files are written.
+
+
+## Parallel dequantization benchmark results — GTX 1650
+
+- User-run test passed for both real projections with exact tile/reference equality (`max_err=0`).
+- Q5_K best observed setting: 4 workers at 282.2 ms; Q4_K best: 2 workers at 236.5 ms. Eight workers regressed for both, so higher concurrency is not assumed to help.
+- Updated the executable diagnostic to tune 1/2/4 workers against 128/256/512-row tiles, with three repeats and median timing. It reports the best configuration per tensor while validating every tile against the full reference.
+- Run `debug.py` with no arguments in PyCharm. No files are written.
