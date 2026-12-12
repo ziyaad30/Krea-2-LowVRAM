@@ -7,12 +7,13 @@ import sys
 import traceback
 
 from krea_text_encoder import encode_conditioning_isolated
-from debug import benchmark_shared_projection_execution, benchmark_dit_stack
 
 
 def main():
     print("[START] Krea 2 Turbo integrated text-to-DiT diagnostic", flush=True)
     qwen_taps = encode_conditioning_isolated()
+    # Import Torch/Krea diagnostics only after the isolated llama.cpp worker exits.
+    from debug import benchmark_shared_projection_execution, benchmark_dit_stack
     print(
         f"[PIPELINE] stage=qwen_complete taps_shape={qwen_taps.shape} "
         "llama_cpp_unloaded=True",
