@@ -15,6 +15,10 @@ from PIL import Image
 from krea_text_encoder import encode_conditioning_isolated
 
 
+class GenerationCancelled(Exception):
+    """Raised when the user requests cancellation at a safe block boundary."""
+
+
 def _save_image(decoded, path: Path, width: int, height: int):
     frame = decoded[0, :, 0].float().clamp(-1.0, 1.0)
     pixels = ((frame.permute(1, 2, 0).cpu().numpy() + 1.0) * 127.5).round()
@@ -25,7 +29,7 @@ def _save_image(decoded, path: Path, width: int, height: int):
     image.save(path)
 
 
-def generate_image(prompt: str, steps: int = 8, width: int = 256, height: int = 256, progress=None, trim_block: int = 7):
+def generate_image(prompt: str, steps: int = 8, width: int = 256, height: int = 256, progress=None, trim_block: int = 7, cancel_check=None):
     prompt = prompt.strip()
     if not prompt:
         raise ValueError("Prompt cannot be empty")
@@ -39,6 +43,12 @@ def generate_image(prompt: str, steps: int = 8, width: int = 256, height: int = 
     def report(stage, message, **extra):
         if progress:
             progress({"stage": stage, "message": message, **extra})
+
+    def check_cancel():
+        if cancel_check and cancel_check():
+            raise GenerationCancelled("Generation cancelled by user.")
+
+    check_cancel()
     if width <= 0 or height <= 0 or width % 16 or height % 16:
         raise ValueError("Width and height must be positive multiples of 16")
     latent_w, latent_h = width // 8, height // 8
@@ -47,6 +57,7 @@ def generate_image(prompt: str, steps: int = 8, width: int = 256, height: int = 
     report("text_encoder", "Encoding prompt with Qwen3-VL…")
     started = time.perf_counter()
     qwen_taps = encode_conditioning_isolated(prompt)
+    check_cancel()
     # Import Torch/CUDA only after the isolated llama.cpp worker has exited.
     import torch
     from engine.krea2_scheduler import build_turbo_schedule, flow_euler_step
@@ -56,6 +67,7 @@ def generate_image(prompt: str, steps: int = 8, width: int = 256, height: int = 
 
     report("conditioning", "Building caption conditioning…")
     caption = benchmark_shared_projection_execution(qwen_taps)
+    check_cancel()
     del qwen_taps
     gc.collect()
 
@@ -67,28 +79,50 @@ def generate_image(prompt: str, steps: int = 8, width: int = 256, height: int = 
     )
     del generator
     timesteps, sigmas = build_turbo_schedule(steps, device="cpu")
-    report("sampling", "Sampling Krea transformer…", step=0, total_steps=steps)
+    total_blocks = steps * 28
+    report("denoising", "Denoising…", step=0, total_steps=steps,
+           denoising_completed=0, total_blocks=total_blocks,
+           current_step=1, current_block=0)
 
     for index in range(steps):
+        check_cancel()
         timestep_value = float(timesteps[index].item() / 1000.0)
-        step_started = time.perf_counter()
         latent_array = np.ascontiguousarray(latents.detach().cpu().numpy())
+
+        def block_progress(event):
+            completed = index * 28 + int(event["block"])
+            report(
+                "denoising",
+                f"Denoising · Step {index + 1}/{steps} · Block {event['block']}/28",
+                step=index + 1, total_steps=steps,
+                denoising_completed=completed, total_blocks=total_blocks,
+                current_step=index + 1, current_block=int(event["block"]),
+                block_elapsed_s=float(event["elapsed_s"]),
+            )
+
         velocity_array = benchmark_dit_stack(
-            caption, latent_array, timestep_value=timestep_value, trim_block=trim_block
+            caption, latent_array, timestep_value=timestep_value, trim_block=trim_block,
+            progress=block_progress, cancel_check=check_cancel,
         )
+        check_cancel()
         velocity = torch.from_numpy(velocity_array).to(device=device, dtype=torch.float32)
         latents = flow_euler_step(
             latents, velocity, sigmas[index].to(device), sigmas[index + 1].to(device)
         )
         if not bool(torch.isfinite(latents).all().item()):
             raise RuntimeError(f"Sampler produced non-finite latents at step {index + 1}")
-        report("sampling", f"Sampling step {index + 1} of {steps}", step=index + 1, total_steps=steps, step_elapsed_s=round(time.perf_counter() - step_started, 2))
+        report("denoising", f"Denoising · Step {index + 1}/{steps} complete",
+               step=index + 1, total_steps=steps,
+               denoising_completed=(index + 1) * 28, total_blocks=total_blocks,
+               current_step=index + 1, current_block=28)
         del latent_array, velocity_array, velocity
         torch.cuda.empty_cache()
         gc.collect()
 
+    check_cancel()
     del caption
     gc.collect()
+    check_cancel()
     report("vae", "Decoding final image with FP32 Qwen-Image VAE…")
     from engine.qwen_image_vae import load_qwen_image_vae, decode_latents, denormalize_from_transformer
 
