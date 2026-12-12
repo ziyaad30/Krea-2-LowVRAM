@@ -561,7 +561,7 @@ def benchmark_parallel_tiled_dequant():
 
 
 def benchmark_block_dequantization():
-    """Test whether one fully dequantized block can stay resident on the GPU."""
+    """Audit exact CPU/GPU bytes for a complete resident transformer block."""
     from management.settings import KREA_TRANSFORMER_GGUF_PATH
     from gguf import GGUFReader
     from gguf.quants import dequantize
@@ -571,7 +571,7 @@ def benchmark_block_dequantization():
     if not path.is_file():
         raise FileNotFoundError(f"Krea transformer GGUF not found: {path}")
     if not torch.cuda.is_available():
-        raise RuntimeError("CUDA is required for the block-residency test.")
+        raise RuntimeError("CUDA is required for the block residency audit.")
 
     reader = GGUFReader(str(path), mode="r")
     process = psutil.Process(os.getpid())
@@ -613,6 +613,7 @@ def benchmark_block_dequantization():
         gpu_block = {}
         h2d_started = time.perf_counter()
         finite_gpu = True
+        transfer_ok = True
 
         try:
             for name, value in retained_cpu.items():
@@ -620,39 +621,44 @@ def benchmark_block_dequantization():
                 finite_gpu = finite_gpu and bool(torch.isfinite(gpu_value).all().item())
                 gpu_block[name] = gpu_value
             torch.cuda.synchronize()
-            h2d_ms = (time.perf_counter() - h2d_started) * 1000.0
-            gpu_peak_mib = torch.cuda.max_memory_allocated() / (1024 ** 2)
-            gpu_resident_mib = (torch.cuda.memory_allocated() - gpu_before) / (1024 ** 2)
-            passed = finite_cpu and finite_gpu and len(gpu_block) == len(tensors)
         except torch.cuda.OutOfMemoryError:
+            transfer_ok = False
             torch.cuda.synchronize()
-            h2d_ms = (time.perf_counter() - h2d_started) * 1000.0
-            gpu_peak_mib = torch.cuda.max_memory_allocated() / (1024 ** 2)
-            gpu_resident_mib = (torch.cuda.memory_allocated() - gpu_before) / (1024 ** 2)
-            passed = False
-        finally:
-            gpu_block.clear()
-            del gpu_block
-            torch.cuda.synchronize()
-            torch.cuda.empty_cache()
 
+        h2d_ms = (time.perf_counter() - h2d_started) * 1000.0
+        gpu_peak_mib = torch.cuda.max_memory_allocated() / (1024 ** 2)
+        gpu_resident_bytes = sum(t.numel() * t.element_size() for t in gpu_block.values())
+        gpu_resident_mib = gpu_resident_bytes / (1024 ** 2)
+        allocated_delta_mib = (torch.cuda.memory_allocated() - gpu_before) / (1024 ** 2)
+        byte_match = gpu_resident_bytes == expanded_bytes
+        passed = (
+            transfer_ok and finite_cpu and finite_gpu
+            and len(gpu_block) == len(tensors) and byte_match
+        )
         all_passed = all_passed and passed
+
         print(
             f"[BLOCK] id={block_id} tensors={len(tensors)} "
             f"packed_mib={packed_bytes/(1024**2):.1f} "
             f"expanded_mib={expanded_bytes/(1024**2):.1f} "
+            f"gpu_tensor_mib={gpu_resident_mib:.1f} "
+            f"allocated_delta_mib={allocated_delta_mib:.1f} "
             f"dequant_ms={dequant_ms:.1f} h2d_ms={h2d_ms:.1f} "
-            f"gpu_resident_mib={gpu_resident_mib:.1f} gpu_peak_mib={gpu_peak_mib:.1f} "
+            f"gpu_peak_mib={gpu_peak_mib:.1f} "
             f"rss_peak_delta_mib={rss_peak-rss_before:.1f} "
             f"rss_after_delta_mib={rss_after-rss_before:.1f} "
-            f"finite={finite_cpu and finite_gpu} {'PASS' if passed else 'FAIL'}"
+            f"finite={finite_cpu and finite_gpu} byte_match={byte_match} "
+            f"{'PASS' if passed else 'FAIL'}"
         )
 
-        del retained_cpu
+        gpu_block.clear()
+        del gpu_block, retained_cpu
         gc.collect()
+        torch.cuda.synchronize()
+        torch.cuda.empty_cache()
 
     del reader
-    print(f"[RESULT] {'PASS' if all_passed else 'FAIL'}_FULL_BLOCK_GPU_RESIDENCY (all block tensors resident simultaneously)")
+    print(f"[RESULT] {'PASS' if all_passed else 'FAIL'}_BLOCK_GPU_BYTE_AUDIT (all block tensors must be resident)")
 
 def main():
     parser = argparse.ArgumentParser(description="Krea 2 diagnostics and transformer benchmarks")
