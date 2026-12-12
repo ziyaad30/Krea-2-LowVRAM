@@ -63,7 +63,7 @@ def tensor_from_image(path: Path, device: torch.device, dtype: torch.dtype, mult
     # Qwen-Image VAE spatial compression is 8x. Pad right/bottom (no crop)
     # so the original pixels remain intact, then crop the decoded result back.
     if multiple <= 0:
-        raise ValueError(f\"Padding multiple must be positive, got {multiple}\")
+        raise ValueError(f"Padding multiple must be positive, got {multiple}")
     pad_w = (-width) % multiple
     pad_h = (-height) % multiple
     if pad_w or pad_h:
@@ -849,8 +849,8 @@ def benchmark_shared_projection_execution(conditioning_input=None):
     return caption_result
 
 
-def benchmark_dit_stack(text_conditioning=None):
-    """Run all 28 real Krea blocks using real Qwen-derived text tokens and a test latent patch grid."""
+def benchmark_dit_stack(text_conditioning=None, image_latents=None):
+    """Run all 28 Krea blocks with real Qwen text and optional normalized VAE latents."""
     from management.settings import KREA_TRANSFORMER_GGUF_PATH
     from gguf import GGUFReader
     from gguf.quants import dequantize
@@ -1050,6 +1050,7 @@ def benchmark_dit_stack(text_conditioning=None):
 
     image_hidden = None
     image_patches = None
+    predicted_latents = None
     failures = []
     total_load_ms = 0.0
     total_forward_ms = 0.0
