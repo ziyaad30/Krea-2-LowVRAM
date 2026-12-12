@@ -135,13 +135,14 @@ async function refresh(){
  $('overlay-subtitle').textContent=s.message||'Working…';
  $('error-message').hidden=!s.error;$('error-message').textContent=s.error||'';
  if(s.image){document.querySelector('.empty-art').hidden=true;$('result-image').src=s.image+'?t='+Date.now();$('result-image').hidden=false;$('open-image').href=s.image;$('open-image').hidden=false;}
+ else if(s.stage==='cancelled'||s.stage==='idle'||s.stage==='error'){document.querySelector('.empty-art').hidden=false;$('result-image').hidden=true;$('open-image').hidden=true;}
  if(!s.running&&poller){clearInterval(poller);poller=null;}
 }
 function fmt(sec){const m=Math.floor(sec/60),s=Math.floor(sec%60);return String(m).padStart(2,'0')+':'+String(s).padStart(2,'0');}
 $('generate').onclick=async()=>{
  const payload={prompt:prompt.value,steps:+steps.value,width:+width.value,height:+height.value,trim_block:+trimBlock.value};
  saveSettings();$('error-message').hidden=true;
- try{const r=await fetch('/api/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const d=await r.json();if(!r.ok)throw Error(d.error||'Could not start generation');$('result-image').hidden=true;$('open-image').hidden=true;await refresh();if(!poller)poller=setInterval(refresh,500);}
+ try{const r=await fetch('/api/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const d=await r.json();if(!r.ok)throw Error(d.error||'Could not start generation');document.querySelector('.empty-art').hidden=false;$('result-image').hidden=true;$('open-image').hidden=true;await refresh();if(!poller)poller=setInterval(refresh,500);}
  catch(e){$('error-message').hidden=false;$('error-message').textContent=e.message;}
 };
 $('cancel-generation').onclick=async()=>{
