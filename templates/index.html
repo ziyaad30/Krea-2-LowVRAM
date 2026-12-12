@@ -48,6 +48,8 @@
         <div class="rule"></div>
         <div class="panel-head settings-head"><div><span class="section-index">03</span><h2>Render</h2></div><span class="micro-tag">TURBO FLOW</span></div>
         <div class="steps-line"><label for="steps">INFERENCE STEPS</label><div class="step-control"><button id="step-minus" type="button">−</button><input id="steps" type="number" min="1" value="8"><button id="step-plus" type="button">+</button></div></div>
+        <div class="steps-line trim-line"><label for="trim-block">TRIM BLOCK INTERVAL</label><div class="step-control"><input id="trim-block" type="number" min="1" step="1" value="7" title="Release cached Windows working-set memory after this many DiT blocks"></div></div>
+        <div class="trim-note">Release cached Windows memory every N transformer blocks. Lower values trim more often.</div>
         <div class="render-meta"><span>CFG <b>0.0</b></span><span>SCHEDULER <b>FLOW EULER</b></span><span>SEED <b>42</b></span></div>
         <button id="generate" class="generate-btn"><span class="btn-star">✳</span><span id="generate-label">GENERATE IMAGE</span><span class="btn-arrow">↗</span></button>
         <div class="privacy-note"><span class="lock">⌑</span> Runs locally on your machine. Your prompt stays private.</div>
@@ -76,7 +78,7 @@
 </div>
 <script>
 const $ = id => document.getElementById(id);
-const prompt = $('prompt'), steps = $('steps'), width = $('width'), height = $('height');
+const prompt = $('prompt'), steps = $('steps'), width = $('width'), height = $('height'), trimBlock = $('trim-block');
 prompt.addEventListener('input', () => $('char-count').textContent = prompt.value.length);
 function selectPreset(w,h){width.value=w;height.value=h;$('image-dimensions').textContent=w+' × '+h+' PX';document.querySelectorAll('.preset').forEach(b=>b.classList.toggle('selected',+b.dataset.w===w&&+b.dataset.h===h));}
 document.querySelectorAll('.preset').forEach(b=>b.addEventListener('click',()=>selectPreset(+b.dataset.w,+b.dataset.h)));
@@ -98,7 +100,7 @@ async function refresh(){
 }
 function fmt(sec){const m=Math.floor(sec/60),s=Math.floor(sec%60);return String(m).padStart(2,'0')+':'+String(s).padStart(2,'0');}
 $('generate').onclick=async()=>{
- const payload={prompt:prompt.value,steps:+steps.value,width:+width.value,height:+height.value};
+ const payload={prompt:prompt.value,steps:+steps.value,width:+width.value,height:+height.value,trim_block:+trimBlock.value};
  $('error-message').hidden=true;
  try{const r=await fetch('/api/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const d=await r.json();if(!r.ok)throw Error(d.error||'Could not start generation');$('result-image').hidden=true;$('open-image').hidden=true;await refresh();if(!poller)poller=setInterval(refresh,1000);}
  catch(e){$('error-message').hidden=false;$('error-message').textContent=e.message;}
