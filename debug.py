@@ -566,6 +566,23 @@ def benchmark_block_dequantization():
     from gguf import GGUFReader
     from gguf.quants import dequantize
     import gc
+    import ctypes
+    from ctypes import wintypes
+
+    # Same proven MiniMax H3 policy: trim the Windows process working set
+    # every 15 transformer blocks. This drops resident mmap/cache pages;
+    # empty_cache() alone does not do that.
+    trim_interval_blocks = 15
+    psapi = ctypes.WinDLL("psapi")
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    empty_working_set = psapi.EmptyWorkingSet
+    empty_working_set.argtypes = [wintypes.HANDLE]
+    empty_working_set.restype = wintypes.BOOL
+    get_current_process = kernel32.GetCurrentProcess
+    get_current_process.restype = wintypes.HANDLE
+    process_handle = get_current_process()
+    trim_count = 0
+    rss_after_trim_mib = 0.0
 
     path = Path(KREA_TRANSFORMER_GGUF_PATH)
     if not path.is_file():
@@ -640,6 +657,13 @@ def benchmark_block_dequantization():
         del tensors
         gc.collect()
 
+        completed = block_id + 1
+        if completed % trim_interval_blocks == 0 or completed == len(block_ids):
+            if not empty_working_set(process_handle):
+                raise ctypes.WinError(ctypes.get_last_error())
+            trim_count += 1
+            rss_after_trim_mib = process.memory_info().rss / (1024 ** 2)
+
     torch.cuda.synchronize()
     del block_map, reader
     gc.collect()
@@ -648,7 +672,9 @@ def benchmark_block_dequantization():
         f"[RESULT] {'PASS' if not failures else 'FAIL'}_ALL_28_BLOCK_TILED "
         f"blocks=28 projections={projections_total}/224 tile_rows={tile_rows} "
         f"peak_ram_mib={peak_rss/(1024**2):.0f} peak_vram_mib={peak_cuda/(1024**2):.0f} "
-        f"elapsed_s={total_ms/1000:.1f} failed_blocks={failures if failures else 'none'}"
+        f"elapsed_s={total_ms/1000:.1f} trim_interval={trim_interval_blocks} "
+        f"trim_count={trim_count} rss_after_trim_mib={rss_after_trim_mib:.0f} "
+        f"failed_blocks={failures if failures else 'none'}"
     )
 
 
