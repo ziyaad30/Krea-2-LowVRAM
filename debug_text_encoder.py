@@ -215,6 +215,160 @@ def _copy_embedding(pointer, width):
 
 
 
+
+_KREA_HF_LAYERS = (2, 5, 8, 11, 14, 17, 20, 23, 26, 29, 32, 35)
+_KREA_TENSOR_NAMES = tuple(f"l_out-{layer - 1}" for layer in _KREA_HF_LAYERS)
+_KREA_HIDDEN_WIDTH = 2560
+
+
+def _resolve_ggml_callback_symbols(binding):
+    """Resolve GGML C symbols from the installed llama/ggml DLLs."""
+    handles = []
+    libraries = []
+    native = getattr(binding, "_lib", None)
+    if native is not None:
+        libraries.append(native)
+
+    package_dir = Path(getattr(binding, "__file__", "")).parent
+    lib_dir = package_dir / "lib"
+    if lib_dir.is_dir():
+        for dll in lib_dir.glob("*.dll"):
+            try:
+                handle = ctypes.CDLL(str(dll))
+                handles.append(handle)
+                libraries.append(handle)
+            except OSError:
+                pass
+
+    found = {}
+    for name in ("ggml_get_name", "ggml_nbytes", "ggml_backend_tensor_get"):
+        for library in libraries:
+            try:
+                found[name] = getattr(library, name)
+                break
+            except AttributeError:
+                continue
+
+    if "ggml_get_name" in found:
+        found["ggml_get_name"].argtypes = [ctypes.c_void_p]
+        found["ggml_get_name"].restype = ctypes.c_char_p
+    if "ggml_nbytes" in found:
+        found["ggml_nbytes"].argtypes = [ctypes.c_void_p]
+        found["ggml_nbytes"].restype = ctypes.c_size_t
+    if "ggml_backend_tensor_get" in found:
+        found["ggml_backend_tensor_get"].argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t
+        ]
+        found["ggml_backend_tensor_get"].restype = None
+
+    return found, handles
+
+
+def _install_krea_layer_callback(cparams, binding):
+    """Install a GGML post-eval callback and return its retained state."""
+    callback_type = getattr(binding, "ggml_backend_sched_eval_callback", None)
+    if callback_type is None or not hasattr(cparams, "cb_eval"):
+        print("[CALLBACK_API] available=False reason=cb_eval_binding_missing", flush=True)
+        return None
+
+    symbols, handles = _resolve_ggml_callback_symbols(binding)
+    required = ("ggml_get_name", "ggml_nbytes", "ggml_backend_tensor_get")
+    missing_symbols = [name for name in required if name not in symbols]
+    if missing_symbols:
+        print(
+            f"[CALLBACK_API] available=False missing={','.join(missing_symbols)}",
+            flush=True,
+        )
+        return None
+
+    captured = {}
+    errors = []
+
+    def _capture(tensor_ptr, ask, user_data):
+        if not tensor_ptr or ask:
+            return True
+        try:
+            tensor = ctypes.c_void_p(tensor_ptr)
+            raw_name = symbols["ggml_get_name"](tensor)
+            name = raw_name.decode("utf-8", "replace") if raw_name else ""
+            if name not in _KREA_TENSOR_NAMES:
+                return True
+
+            n_bytes = int(symbols["ggml_nbytes"](tensor))
+            if n_bytes <= 0 or n_bytes % ctypes.sizeof(ctypes.c_float):
+                errors.append(f"{name}:invalid_nbytes={n_bytes}")
+                return True
+
+            count = n_bytes // ctypes.sizeof(ctypes.c_float)
+            buffer = (ctypes.c_float * count)()
+            symbols["ggml_backend_tensor_get"](
+                tensor, ctypes.cast(buffer, ctypes.c_void_p), 0, n_bytes
+            )
+            values = np.ctypeslib.as_array(buffer).copy()
+            if values.size % _KREA_HIDDEN_WIDTH:
+                errors.append(f"{name}:elements={values.size}")
+                return True
+            captured[name] = values.reshape(-1, _KREA_HIDDEN_WIDTH)
+        except Exception as exc:
+            errors.append(type(exc).__name__)
+        return True
+
+    callback_ref = callback_type(_capture)
+    try:
+        cparams.cb_eval = callback_ref
+        cparams.cb_eval_user_data = None
+    except Exception as exc:
+        print(
+            f"[CALLBACK_API] available=False reason={type(exc).__name__}",
+            flush=True,
+        )
+        return None
+
+    print(
+        f"[CALLBACK_API] available=True targets={len(_KREA_TENSOR_NAMES)} "
+        f"symbols={len(required)}",
+        flush=True,
+    )
+    return {
+        "callback": callback_ref,
+        "captured": captured,
+        "errors": errors,
+        "dll_handles": handles,
+    }
+
+
+def _report_krea_layer_capture(state, expected_tokens):
+    if state is None:
+        print("[CAPTURE] status=UNAVAILABLE", flush=True)
+        return False
+
+    captured = state["captured"]
+    found = [name for name in _KREA_TENSOR_NAMES if name in captured]
+    shapes_ok = all(
+        captured[name].ndim == 2
+        and captured[name].shape == (expected_tokens, _KREA_HIDDEN_WIDTH)
+        for name in found
+    )
+    finite = all(np.isfinite(captured[name]).all() for name in found)
+    missing = len(_KREA_TENSOR_NAMES) - len(found)
+    errors = len(state["errors"])
+    passed = len(found) == len(_KREA_TENSOR_NAMES) and shapes_ok and finite and errors == 0
+    shape_text = ",".join(
+        f"{captured[name].shape[0]}x{captured[name].shape[1]}" for name in found[:2]
+    ) or "none"
+    print(
+        f"[CAPTURE] found={len(found)}/12 missing={missing} "
+        f"shape_ok={shapes_ok} finite={finite} errors={errors} "
+        f"sample_shape={shape_text}",
+        flush=True,
+    )
+    print(
+        f"[RESULT] {'PASS' if passed else 'CHECK'}_KREA_LAYER_CALLBACK",
+        flush=True,
+    )
+    return passed
+
+
 def _probe_layer_output(binding, ctx, expected_tokens, expected_width, reference):
     """Probe the custom llama_get_layer_output ABI used by the user's H3 code."""
     fn = getattr(binding, "llama_get_layer_output", None)
@@ -364,6 +518,7 @@ def run():
         _set_if_present(cparams, "embeddings", True)
         # No pooling: retain one output embedding per token.
         _set_if_present(cparams, "pooling_type", 0)
+        callback_state = _install_krea_layer_callback(cparams, binding)
         ctx = llama_cpp.llama_new_context_with_model(model, cparams)
         if ctx is None:
             raise RuntimeError("llama_new_context_with_model returned NULL")
@@ -402,6 +557,7 @@ def run():
         layer_output_ok = _probe_layer_output(
             binding, ctx, n_tokens, n_embd, result
         )
+        _report_krea_layer_capture(callback_state, n_tokens)
         elapsed = time.perf_counter() - started
 
         print(
