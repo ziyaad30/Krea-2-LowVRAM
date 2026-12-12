@@ -55,7 +55,6 @@ def generate_image(prompt: str, steps: int = 8, width: int = 256, height: int = 
     caption = benchmark_shared_projection_execution(qwen_taps)
     del qwen_taps
     gc.collect()
-    return str(output_path.resolve())
 
     device = torch.device("cuda")
     generator = torch.Generator(device=device).manual_seed(42)
@@ -106,3 +105,4 @@ def generate_image(prompt: str, steps: int = 8, width: int = 256, height: int = 
     del vae, raw_latents, decoded, latents
     torch.cuda.empty_cache()
     gc.collect()
+    return str(output_path.resolve())
