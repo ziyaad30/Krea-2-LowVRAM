@@ -501,8 +501,10 @@ def _encode_conditioning(prompt=None):
     model = vocab = ctx = None
     started = time.perf_counter()
     try:
+        from management.settings import QWEN_TEXT_ENCODER_N_GPU_LAYERS
+
         model_params = llama_cpp.llama_model_default_params()
-        _set_if_present(model_params, "n_gpu_layers", -1)
+        _set_if_present(model_params, "n_gpu_layers", QWEN_TEXT_ENCODER_N_GPU_LAYERS)
         model = llama_cpp.llama_model_load_from_file(
             str(MODEL_PATH).encode("utf-8"), model_params
         )
