@@ -50,7 +50,8 @@
         <div class="steps-line"><label for="steps">INFERENCE STEPS</label><div class="step-control"><button id="step-minus" type="button">−</button><input id="steps" type="number" min="1" value="8"><button id="step-plus" type="button">+</button></div></div>
         <div class="steps-line trim-line"><label for="trim-block">TRIM BLOCK INTERVAL</label><div class="step-control"><input id="trim-block" type="number" min="1" step="1" value="7" title="Release cached Windows working-set memory after this many DiT blocks"></div></div>
         <div class="trim-note">Release cached Windows memory every N transformer blocks. Lower values trim more often.</div>
-        <div class="render-meta"><span>CFG <b>0.0</b></span><span>SCHEDULER <b>FLOW EULER</b></span><span>SEED <b>42</b></span></div>
+        <div class="steps-line seed-line"><label for="seed">SEED <small>(-1 = RANDOM)</small></label><div class="step-control"><input id="seed" type="number" min="-1" step="1" value="-1"></div></div>
+        <div class="render-meta"><span>CFG <b>0.0</b></span><span>SCHEDULER <b>FLOW EULER</b></span></div>
         <div class="action-row"><button id="generate" class="generate-btn"><span class="btn-star">✳</span><span id="generate-label">GENERATE IMAGE</span><span class="btn-arrow">↗</span></button><button id="cancel-generation" class="cancel-btn" type="button" hidden>CANCEL</button></div>
         <div class="privacy-note"><span class="lock">⌑</span> Runs locally on your machine. Your prompt stays private.</div>
       </section>
@@ -78,10 +79,10 @@
 </div>
 <script>
 const $ = id => document.getElementById(id);
-const prompt = $('prompt'), steps = $('steps'), width = $('width'), height = $('height'), trimBlock = $('trim-block');
+const prompt = $('prompt'), steps = $('steps'), width = $('width'), height = $('height'), trimBlock = $('trim-block'), seed = $('seed');
 const STORAGE_KEY = 'krea-studio-settings-v1';
 function saveSettings(){
- try{localStorage.setItem(STORAGE_KEY,JSON.stringify({prompt:prompt.value,width:width.value,height:height.value,steps:steps.value,trim_block:trimBlock.value}));}catch(e){}
+ try{localStorage.setItem(STORAGE_KEY,JSON.stringify({prompt:prompt.value,width:width.value,height:height.value,steps:steps.value,trim_block:trimBlock.value,seed:seed.value}));}catch(e){}
 }
 function restoreSettings(){
  try{
@@ -91,6 +92,7 @@ function restoreSettings(){
   if(saved.height!==undefined)height.value=saved.height;
   if(saved.steps!==undefined)steps.value=saved.steps;
   if(saved.trim_block!==undefined)trimBlock.value=saved.trim_block;
+  if(saved.seed!==undefined)seed.value=Math.max(-1,Number(saved.seed));
  }catch(e){}
  $('char-count').textContent=prompt.value.length;
  $('image-dimensions').textContent=width.value+' × '+height.value+' PX';
@@ -102,8 +104,8 @@ document.querySelectorAll('.preset').forEach(b=>b.addEventListener('click',()=>s
 $('step-minus').onclick=()=>{steps.value=Math.max(1,(+steps.value||1)-1);saveSettings();};
 $('step-plus').onclick=()=>{steps.value=(+steps.value||1)+1;saveSettings();};
 prompt.addEventListener('input',()=>{$('char-count').textContent=prompt.value.length;saveSettings();});
-[width,height,steps,trimBlock].forEach(el=>el.addEventListener('input',saveSettings));
-[width,height,steps,trimBlock].forEach(el=>el.addEventListener('change',saveSettings));
+[width,height,steps,trimBlock,seed].forEach(el=>el.addEventListener('input',()=>{if(el===seed&&el.value!==''&&Number(el.value)<-1)el.value=-1;saveSettings();}));
+[width,height,steps,trimBlock,seed].forEach(el=>el.addEventListener('change',()=>{if(el===seed&&(el.value===''||Number(el.value)<-1))el.value=-1;saveSettings();}));
 width.onchange=height.onchange=()=>{$('image-dimensions').textContent=width.value+' × '+height.value+' PX';document.querySelectorAll('.preset').forEach(b=>b.classList.remove('selected'));saveSettings();};
 let poller=null;
 function setBusy(busy){
@@ -140,7 +142,7 @@ async function refresh(){
 }
 function fmt(sec){const m=Math.floor(sec/60),s=Math.floor(sec%60);return String(m).padStart(2,'0')+':'+String(s).padStart(2,'0');}
 $('generate').onclick=async()=>{
- const payload={prompt:prompt.value,steps:+steps.value,width:+width.value,height:+height.value,trim_block:+trimBlock.value};
+ const payload={prompt:prompt.value,steps:+steps.value,width:+width.value,height:+height.value,trim_block:+trimBlock.value,seed:+seed.value};
  saveSettings();$('error-message').hidden=true;
  try{const r=await fetch('/api/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const d=await r.json();if(!r.ok)throw Error(d.error||'Could not start generation');document.querySelector('.empty-art').hidden=false;$('result-image').hidden=true;$('open-image').hidden=true;await refresh();if(!poller)poller=setInterval(refresh,500);}
  catch(e){$('error-message').hidden=false;$('error-message').textContent=e.message;}
