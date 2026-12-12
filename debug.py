@@ -849,7 +849,7 @@ def benchmark_shared_projection_execution(conditioning_input=None):
     return caption_result
 
 
-def benchmark_dit_stack(text_conditioning=None, latent_input=None):
+def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_value=0.5):
     """Run all 28 Krea blocks with real Qwen text and a supplied T2I noise latent."""
     from management.settings import KREA_TRANSFORMER_GGUF_PATH
     from gguf import GGUFReader
@@ -987,7 +987,7 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None):
     # Real Krea timestep path: cos-first sinusoid -> tmlp -> GELU(tanh)
     # -> tproj GELU(tanh) -> 6 modulation vectors for every DiT block.
     timestep_started = time.perf_counter()
-    timestep = torch.tensor([0.5], dtype=torch.float32)
+    timestep = torch.tensor([float(timestep_value)], dtype=torch.float32)
     half = 128
     frequencies = torch.exp(
         -math.log(1.0e4) * torch.arange(half, dtype=torch.float32) / half
@@ -1026,7 +1026,7 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None):
     if not bool(torch.isfinite(timestep_embedding).all() and torch.isfinite(tvec).all()):
         raise RuntimeError("Real timestep path produced non-finite values.")
     print(
-        f"[TIMESTEP] t=0.5 embedding={tuple(timestep_embedding.shape)} "
+        f"[TIMESTEP] t={float(timestep_value):.6f} embedding={tuple(timestep_embedding.shape)} "
         f"modulation={tuple(tvec.shape)} elapsed_ms={(time.perf_counter()-timestep_started)*1000:.0f} finite=True PASS",
         flush=True,
     )
@@ -1057,6 +1057,7 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None):
     peak_ram = psutil.Process(os.getpid()).memory_info().rss
     started = time.perf_counter()
 
+    predicted_latents_result = None
     try:
         with torch.inference_mode():
             for block_id in block_ids:
@@ -1159,6 +1160,8 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None):
             .reshape(1, 16, 1, patch_grid_h * 2, patch_grid_w * 2)
         )
         finite = bool(torch.isfinite(image_patches).all().item() and torch.isfinite(predicted_latents).all().item())
+        if finite:
+            predicted_latents_result = np.ascontiguousarray(predicted_latents.detach().float().cpu().numpy())
         peak_vram = torch.cuda.max_memory_allocated(device) / (1024 ** 2)
         elapsed = time.perf_counter() - started
         print(
@@ -1174,6 +1177,9 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None):
         del x, tvec, cos, sin, block_map, reader, shared, first_weight, first_bias, last_weight, last_bias, last_norm, last_mod, patch_input, image_tokens, text_tokens, timestep_embedding, image_hidden, image_patches, predicted_latents
         torch.cuda.empty_cache()
         gc.collect()
+    if predicted_latents_result is None:
+        raise RuntimeError("DiT did not produce a finite latent prediction")
+    return predicted_latents_result
 
 
 def inspect_shared_tensor_map():
