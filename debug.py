@@ -561,7 +561,7 @@ def benchmark_parallel_tiled_dequant():
 
 
 def benchmark_block_dequantization():
-    """Measure token-scaling and activation headroom with a complete real block resident."""
+    """Sweep all 28 real transformer blocks sequentially; never retain two blocks."""
     from management.settings import KREA_TRANSFORMER_GGUF_PATH
     from gguf import GGUFReader
     from gguf.quants import dequantize
@@ -571,23 +571,34 @@ def benchmark_block_dequantization():
     if not path.is_file():
         raise FileNotFoundError(f"Krea transformer GGUF not found: {path}")
     if not torch.cuda.is_available():
-        raise RuntimeError("CUDA is required for the resident-block scaling test.")
+        raise RuntimeError("CUDA is required for the sequential block sweep.")
 
     reader = GGUFReader(str(path), mode="r")
+    block_map = {}
+    for tensor in reader.tensors:
+        match = re.match(r"^blocks\\.(\\d+)\\.", tensor.name)
+        if match:
+            block_map.setdefault(int(match.group(1)), []).append(tensor)
+    block_ids = sorted(block_map)
+    if block_ids != list(range(28)):
+        raise RuntimeError(f"Expected contiguous Krea blocks 0..27; found {block_ids}")
+
     device = torch.device("cuda")
-    all_passed = True
-    projection_suffixes = (
+    suffixes = (
         "attn.gate.weight", "attn.wk.weight", "attn.wo.weight",
         "attn.wq.weight", "attn.wv.weight", "mlp.down.weight",
         "mlp.gate.weight", "mlp.up.weight",
     )
+    all_passed = True
+    process = psutil.Process(os.getpid())
+    baseline_alloc = torch.cuda.memory_allocated(device)
 
-    for block_id in (0, 10):
-        tensors = [t for t in reader.tensors if t.name.startswith(f"blocks.{block_id}.")]
+    for block_id in block_ids:
+        tensors = block_map[block_id]
         cpu_weights = {}
         packed_bytes = sum(int(t.data.nbytes) for t in tensors)
         expanded_bytes = 0
-        started = time.perf_counter()
+        t0 = time.perf_counter()
         for tensor in tensors:
             value = np.array(
                 dequantize(tensor.data, tensor.tensor_type),
@@ -595,77 +606,73 @@ def benchmark_block_dequantization():
             )
             cpu_weights[tensor.name] = value
             expanded_bytes += int(value.nbytes)
-        dequant_ms = (time.perf_counter() - started) * 1000.0
+        dequant_ms = (time.perf_counter() - t0) * 1000.0
 
         torch.cuda.synchronize()
         torch.cuda.empty_cache()
-        torch.cuda.reset_peak_memory_stats()
+        t0 = time.perf_counter()
         gpu_weights = {
             name: torch.from_numpy(value).to(device=device)
             for name, value in cpu_weights.items()
         }
         torch.cuda.synchronize()
+        h2d_ms = (time.perf_counter() - t0) * 1000.0
         resident_bytes = sum(v.numel() * v.element_size() for v in gpu_weights.values())
         selected = [
             (name, weight) for name, weight in gpu_weights.items()
-            if name.endswith(projection_suffixes) and weight.ndim == 2
+            if name.endswith(suffixes) and weight.ndim == 2
         ]
         selected.sort(key=lambda item: item[0])
         byte_match = resident_bytes == expanded_bytes
-        block_pass = byte_match and len(selected) == 8
-        measurements = []
-
-        for token_count in (64, 256, 512, 1024):
+        finite = True
+        projections_done = 0
+        torch.cuda.synchronize()
+        torch.cuda.reset_peak_memory_stats()
+        t0 = time.perf_counter()
+        try:
+            for name, weight in selected:
+                x = torch.randn(
+                    (256, int(weight.shape[1])), device=device, dtype=torch.float32
+                )
+                output = torch.nn.functional.linear(x, weight)
+                finite = finite and bool(torch.isfinite(output).all().item())
+                projections_done += 1
+                del x, output
             torch.cuda.synchronize()
-            torch.cuda.reset_peak_memory_stats()
-            started = time.perf_counter()
-            finite = True
-            projections_done = 0
-            try:
-                # Benchmark each real projection with its exact GGUF-dequantized
-                # input width; Qwen Image matrices are not all 6144-wide.
-                for name, weight in selected:
-                    x = torch.randn(
-                        (token_count, int(weight.shape[1])),
-                        device=device, dtype=torch.float32,
-                    )
-                    output = torch.nn.functional.linear(x, weight)
-                    torch.cuda.synchronize()
-                    finite = finite and bool(torch.isfinite(output).all().item())
-                    projections_done += 1
-                    del x, output
-                torch.cuda.synchronize()
-            except torch.cuda.OutOfMemoryError:
-                finite = False
-                torch.cuda.synchronize()
-
-            elapsed_ms = (time.perf_counter() - started) * 1000.0
-            peak_mib = torch.cuda.max_memory_allocated() / (1024 ** 2)
-            passed = finite and projections_done == 8
-            block_pass = block_pass and passed
-            measurements.append(
-                f"t{token_count}_ms={elapsed_ms:.1f}:peak={peak_mib:.1f}:"
-                f"projections={projections_done}:{'PASS' if passed else 'FAIL'}"
-            )
-
+        except torch.cuda.OutOfMemoryError:
+            finite = False
+            torch.cuda.synchronize()
+        compute_ms = (time.perf_counter() - t0) * 1000.0
+        peak_mib = torch.cuda.max_memory_allocated() / (1024 ** 2)
+        block_pass = (
+            len(tensors) == 13 and len(selected) == 8 and byte_match
+            and finite and projections_done == 8
+        )
         all_passed = all_passed and block_pass
         print(
-            f"[BLOCK] id={block_id} tensors={len(gpu_weights)} projections={len(selected)} "
+            f"[BLOCK] id={block_id} tensors={len(tensors)} projections={projections_done} "
             f"packed_mib={packed_bytes/(1024**2):.1f} "
             f"resident_mib={resident_bytes/(1024**2):.1f} "
-            f"dequant_ms={dequant_ms:.1f} byte_match={byte_match} "
-            + " ".join(measurements)
-            + f" {'PASS' if block_pass else 'FAIL'}"
+            f"dequant_ms={dequant_ms:.1f} h2d_ms={h2d_ms:.1f} "
+            f"compute256_ms={compute_ms:.1f} peak_mib={peak_mib:.1f} "
+            f"byte_match={byte_match} finite={finite} "
+            f"{'PASS' if block_pass else 'FAIL'}"
         )
 
         gpu_weights.clear()
+        cpu_weights.clear()
         del gpu_weights, cpu_weights, selected
         gc.collect()
         torch.cuda.synchronize()
         torch.cuda.empty_cache()
+        if torch.cuda.memory_allocated(device) > baseline_alloc + 8 * 1024 * 1024:
+            all_passed = False
 
-    del reader
-    print(f"[RESULT] {'PASS' if all_passed else 'FAIL'}_RESIDENT_BLOCK_TOKEN_SCALING (8 real projections; 64/256/512/1024 tokens)")
+    del block_map, reader
+    print(
+        f"[RESULT] {'PASS' if all_passed else 'FAIL'}_ALL_28_BLOCK_SEQUENTIAL "
+        "(one resident block at a time; 8 real projections per block; no files written)"
+    )
 
 def main():
     parser = argparse.ArgumentParser(description="Krea 2 diagnostics and transformer benchmarks")
