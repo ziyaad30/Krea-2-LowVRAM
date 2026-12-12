@@ -167,29 +167,57 @@ def inspect_transformer_gguf():
     for key in dict.fromkeys(preferred):
         value = metadata_value(key)
         if value is not None: print(f"[META] {key}={value}")
-    type_bytes, type_counts, block_counts, block_bytes = {}, {}, {}, {}
-    pattern = re.compile(r"(?:blk|block|layers|transformer_blocks|double_blocks|single_blocks)\.(\d+)(?:\.|$)")
+    type_bytes, type_counts = {}, {}
+    block_tensors, block_bytes = {}, {}
+    shared_tensors = []
+    block_pattern = re.compile(r"^blocks\\.(\\d+)\\.(.+)$")
     total_tensor_bytes = 0
     for tensor in tensors:
         qtype, size = tensor.tensor_type.name, int(tensor.n_bytes)
         type_bytes[qtype] = type_bytes.get(qtype, 0) + size
         type_counts[qtype] = type_counts.get(qtype, 0) + 1
         total_tensor_bytes += size
-        match = pattern.search(tensor.name)
+        match = block_pattern.match(tensor.name)
         if match:
             idx = int(match.group(1))
-            block_counts[idx] = block_counts.get(idx, 0) + 1
+            block_tensors.setdefault(idx, []).append(tensor)
             block_bytes[idx] = block_bytes.get(idx, 0) + size
+        else:
+            shared_tensors.append(tensor)
+
     print(f"[TENSORS] payload_bytes={total_tensor_bytes} payload_gib={total_tensor_bytes / (1024 ** 3):.3f}")
     print("[QUANT] " + ", ".join(f"{name}: {count} tensors, {type_bytes[name] / (1024 ** 2):.1f} MiB" for name, count in sorted(type_counts.items(), key=lambda item: type_bytes[item[0]], reverse=True)))
-    if block_counts:
-        ids = sorted(block_counts)
-        print(f"[BLOCKS] detected={len(ids)} index_range={ids[0]}..{ids[-1]} tensors_per_block_min={min(block_counts.values())} max={max(block_counts.values())}")
-        largest = sorted(block_bytes.items(), key=lambda item: item[1], reverse=True)[:3]
-        print("[BLOCK_MEMORY] largest=" + ", ".join(f"block_{idx}:{size / (1024 ** 2):.1f}MiB" for idx, size in largest))
+    if block_tensors:
+        ids = sorted(block_tensors)
+        contiguous = ids == list(range(ids[0], ids[-1] + 1))
+        print(f"[BLOCKS] detected={len(ids)} index_range={ids[0]}..{ids[-1]} contiguous={contiguous}")
+        print("[BLOCK_MAP] " + " | ".join(
+            f"{idx}:{len(block_tensors[idx])}t/{block_bytes[idx] / (1024 ** 2):.1f}MiB"
+            for idx in ids
+        ))
+        representative = block_tensors[ids[0]]
+        print(f"[BLOCK_{ids[0]}_TENSORS] count={len(representative)}")
+        for tensor in representative:
+            print(f"[BT] {tensor.name} shape={tuple(int(v) for v in tensor.shape)} type={tensor.tensor_type.name} bytes={int(tensor.n_bytes)}")
+        category_patterns = {
+            "attention": re.compile(r"attn|attention|qkv|\\.q\\.|\\.k\\.|\\.v\\.|\\.o\\."),
+            "normalization": re.compile(r"norm|scale"),
+            "modulation": re.compile(r"mod|ada"),
+            "feed_forward": re.compile(r"ff|mlp|feed|linear|\\.fc"),
+        }
+        category_counts = {name: 0 for name in category_patterns}
+        for tensor in representative:
+            relative_name = block_pattern.match(tensor.name).group(2).lower()
+            for name, pattern in category_patterns.items():
+                if pattern.search(relative_name):
+                    category_counts[name] += 1
+        print("[BLOCK_GROUPS] " + " ".join(f"{name}={count}" for name, count in category_counts.items()))
     else:
-        print("[BLOCKS] no standard block-index naming pattern detected; names need architecture-specific grouping")
-    print("[TENSOR_SAMPLE] " + " | ".join(f"{t.name} {tuple(int(v) for v in t.shape)} {t.tensor_type.name}" for t in tensors[:8]))
+        print("[BLOCKS] no tensors matched the Qwen Image blocks.N naming pattern")
+    shared_bytes = sum(int(t.n_bytes) for t in shared_tensors)
+    print(f"[SHARED] tensors={len(shared_tensors)} payload_mib={shared_bytes / (1024 ** 2):.1f}")
+    for tensor in shared_tensors[:24]:
+        print(f"[ST] {tensor.name} shape={tuple(int(v) for v in tensor.shape)} type={tensor.tensor_type.name} bytes={int(tensor.n_bytes)}")
     print("[RESULT] PASS_GGUF_METADATA_ONLY (no model weights loaded; no files written)")
     del tensors, reader
 
