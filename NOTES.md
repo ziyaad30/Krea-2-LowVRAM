@@ -382,3 +382,24 @@ that convention; it must be cross-checked against Krea's pipeline.
   Next implementation decision depends on the actual callable ABI and the
   installed llama.cpp build; likely need a per-layer capture extension if
   the custom function exposes only a single final buffer.
+
+
+### Native llama.cpp logging and captured layer identification — 2026-12-12
+
+- User-run verification confirms `llama_log_set` callback installation:
+  `[LOG] llama_cpp_verbose=off native_callback=installed`. Native llama.cpp
+  console output is now suppressed by the diagnostic's no-op callback.
+- The exposed function reports:
+  `Get captured Qwen3-VL block-24 hidden states.`
+  Its ABI accepts only context, token-count pointer, and embedding-width
+  pointer; there is no layer selector. Therefore the buffer is specifically
+  the captured block-24 output, not an arbitrary layer and not twelve taps.
+- The distinct buffer remains finite with shape (13,2560); max difference
+  versus `llama_get_embeddings_ith` is 4722.42.
+- Conclusion: the current custom llama.cpp build captures one designated
+  hidden layer (block 24). Krea conditioning requires twelve hidden-state
+  taps, so a multi-layer capture facility must be added to the native
+  llama.cpp backend/binding. Do not infer or fabricate the other eleven
+  layers from this one output.
+- User-run diagnostic: `PASS_FINAL_TOKEN_EMBEDDINGS`; layer output probe
+  available and distinct. No twelve-layer capture test has passed yet.
