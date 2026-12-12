@@ -560,6 +560,47 @@ def benchmark_parallel_tiled_dequant():
     print(f"[RESULT] {'PASS' if passed_all else 'FAIL'}_TILED_DEQUANT_TUNING (Q4_K/Q5_K; no files written)")
 
 
+
+def inspect_shared_tensor_map():
+    """Compact metadata-only map of Krea's non-block tensors."""
+    from management.settings import KREA_TRANSFORMER_GGUF_PATH
+    from gguf import GGUFReader
+
+    path = Path(KREA_TRANSFORMER_GGUF_PATH)
+    if not path.is_file():
+        raise FileNotFoundError(f"Krea transformer GGUF not found: {path}")
+
+    reader = GGUFReader(str(path), mode="r")
+    shared = [t for t in reader.tensors if not re.match(r"^blocks\\.\\d+\\.", t.name)]
+    groups = {}
+    for tensor in shared:
+        prefix = tensor.name.split(".", 1)[0]
+        entry = groups.setdefault(prefix, {"count": 0, "bytes": 0, "samples": []})
+        entry["count"] += 1
+        entry["bytes"] += int(tensor.n_bytes)
+        if len(entry["samples"]) < 3:
+            entry["samples"].append(tensor.name)
+
+    total_bytes = sum(int(t.n_bytes) for t in shared)
+    print(f"[START] Krea shared-tensor architecture map")
+    print(f"[SHARED] tensors={len(shared)} payload_mib={total_bytes / (1024**2):.1f}")
+    for prefix, entry in sorted(groups.items(), key=lambda item: item[1]["bytes"], reverse=True):
+        samples = ",".join(entry["samples"])
+        print(f"[GROUP] {prefix} tensors={entry['count']} mib={entry['bytes']/(1024**2):.1f} samples={samples}")
+
+    important = [
+        t for t in shared
+        if re.search(r"(img|txt|text|time|timestep|proj|embed|patch|final|out|in|refiner)", t.name, re.I)
+    ]
+    important.sort(key=lambda t: (not bool(re.search(r"(img|txt|text|time|timestep|proj|embed|patch|final|out|in|refiner)", t.name, re.I)), t.name))
+    selected = important[:24]
+    for tensor in selected:
+        shape = tuple(int(v) for v in tensor.shape)
+        print(f"[KEY] {tensor.name} shape={shape} type={tensor.tensor_type.name}")
+    print(f"[RESULT] PASS_SHARED_TENSOR_MAP tensors={len(shared)} groups={len(groups)} key_shapes={len(selected)} metadata_only=True")
+    del shared, reader
+
+
 def benchmark_block_dequantization():
     """Bounded-memory all-block projection sweep; only one small weight tile is resident."""
     from management.settings import KREA_TRANSFORMER_GGUF_PATH
@@ -697,8 +738,13 @@ def main():
     parser.add_argument("--gguf-tensor-bench", action="store_true", help="Dequantize and benchmark real Q4_K/Q5_K GGUF projections")
     parser.add_argument("--tiled-bench", action="store_true", help="Compare full and tiled execution on real Q4_K/Q5_K tensors")
     parser.add_argument("--parallel-dequant", action="store_true", help="Benchmark bounded parallel CPU dequantization")
-    parser.add_argument("--block-dequant", action="store_true", help="Measure complete-block CPU dequantization memory and time")
+    parser.add_argument("--block-dequant", action="store_true", help="Run the all-28-block tiled projection sweep")
+    parser.add_argument("--shared-map", action="store_true", help="Inspect shared transformer tensors without loading weights")
     args = parser.parse_args()
+
+    if args.shared_map or (args.image is None and not any((args.schema_only, args.gguf_only, args.dtype_only, args.gguf_tensor_bench, args.tiled_bench, args.parallel_dequant, args.block_dequant))):
+        inspect_shared_tensor_map()
+        return
 
     if args.schema_only:
         inspect_checkpoint()
@@ -716,7 +762,7 @@ def main():
         benchmark_real_gguf_tensors()
         return
 
-    if args.block_dequant or (args.image is None and not args.tiled_bench and not args.parallel_dequant):
+    if args.block_dequant:
         benchmark_block_dequantization()
         return
 
