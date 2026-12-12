@@ -15,7 +15,7 @@ from PIL import Image
 from krea_text_encoder import encode_conditioning_isolated
 
 
-def _save_image(decoded: torch.Tensor, path: Path, width: int, height: int):
+def _save_image(decoded, path: Path, width: int, height: int):
     frame = decoded[0, :, 0].float().clamp(-1.0, 1.0)
     pixels = ((frame.permute(1, 2, 0).cpu().numpy() + 1.0) * 127.5).round()
     if not np.isfinite(pixels).all():
