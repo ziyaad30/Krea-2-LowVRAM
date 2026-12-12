@@ -579,6 +579,8 @@ def benchmark_shared_tensor_dequantization():
     rss_start = process.memory_info().rss
     peak_rss = rss_start
     group_stats = {}
+    shape_lines = []
+    fusion_schemas = {"layerwise": None, "refiner": None}
     failures = []
     started = time.perf_counter()
 
@@ -592,6 +594,13 @@ def benchmark_shared_tensor_dequantization():
             group_name = "txtfusion.projector"
         else:
             group_name = name.split(".", 1)[0]
+        shape = tuple(int(v) for v in tensor.shape)
+        if group_name in ("txtfusion.layerwise", "txtfusion.refiner"):
+            relative = name.split(".", 3)[-1]
+            fusion_schemas["layerwise" if group_name.endswith("layerwise") else "refiner"] = fusion_schemas["layerwise" if group_name.endswith("layerwise") else "refiner"] or []
+            fusion_schemas["layerwise" if group_name.endswith("layerwise") else "refiner"].append((relative, shape, tensor.tensor_type.name))
+        else:
+            shape_lines.append((name, shape, tensor.tensor_type.name))
         stats = group_stats.setdefault(group_name, {
             "count": 0, "bytes": 0, "expanded": 0, "ms": 0.0, "finite": True
         })
@@ -620,6 +629,12 @@ def benchmark_shared_tensor_dequantization():
             print(f"[PROGRESS] shared={index}/{len(shared)} ram_mib={process.memory_info().rss/(1024**2):.0f}", flush=True)
 
     elapsed = time.perf_counter() - started
+    for name, shape, qtype in shape_lines:
+        print(f"[SHAPE] {name} shape={shape} type={qtype}")
+    for kind, entries in fusion_schemas.items():
+        if entries:
+            print(f"[FUSION_SCHEMA] {kind} tensors={len(entries)} " +
+                  " ".join(f"{name}:{shape}:{qtype}" for name, shape, qtype in sorted(entries) if name.startswith("attn.") or name.startswith("mlp.")))
     for group_name, stats in group_stats.items():
         print(
             f"[GROUP] {group_name} tensors={stats['count']} "
