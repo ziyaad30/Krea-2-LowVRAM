@@ -886,7 +886,27 @@ def benchmark_dit_stack():
         sin_parts.append(np.repeat(np.sin(angle), 2, axis=-1))
     cos = torch.tensor(np.concatenate(cos_parts, axis=-1), device=device, dtype=torch.float32)[None, None]
     sin = torch.tensor(np.concatenate(sin_parts, axis=-1), device=device, dtype=torch.float32)[None, None]
-    x = torch.randn((1, seq, 6144), device=device, dtype=torch.float32) * 0.02
+    # Exercise the real patch embedding and final image projection around the stack.
+    shared = {t.name: t for t in reader.tensors if not re.match(r"^blocks\\.\\d+\\.", t.name)}
+    def shared_tensor(name):
+        tensor = shared[name]
+        if len(tensor.shape) == 2:
+            array = np.array(dequantize(tensor.data, tensor.tensor_type), dtype=np.float32, order="C", copy=True)
+        else:
+            array = np.array(tensor.data, dtype=np.float32, order="C", copy=True)
+        return torch.from_numpy(array).to(device=device)
+
+    first_weight = shared_tensor("first.weight")
+    first_bias = shared_tensor("first.bias")
+    last_weight = shared_tensor("last.linear.weight")
+    last_bias = shared_tensor("last.linear.bias")
+    last_norm = shared_tensor("last.norm.scale")
+    last_mod = shared_tensor("last.modulation.lin")
+    patch_input = torch.randn((1, 8, 64), device=device, dtype=torch.float32) * 0.02
+    image_tokens = torch.nn.functional.linear(patch_input, first_weight, first_bias)
+    text_tokens = torch.randn((1, 8, 6144), device=device, dtype=torch.float32) * 0.02
+    x = torch.cat((text_tokens, image_tokens), dim=1)
+    timestep_embedding = torch.randn((1, 6144), device=device, dtype=torch.float32) * 0.01
     tvec = torch.randn((1, 1, 36864), device=device, dtype=torch.float32) * 0.01
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -986,18 +1006,28 @@ def benchmark_dit_stack():
                         raise ctypes.WinError(ctypes.get_last_error())
 
         torch.cuda.synchronize()
-        finite = bool(torch.isfinite(x).all().item())
+        # Final modulation and 2x2 patch output projection (64 channels/patch).
+        image_hidden = x[:, 8:, :]
+        final_mod = timestep_embedding + last_mod
+        final_scale, final_shift = final_mod.chunk(2, dim=-1)
+        final_normed = image_hidden.float() * torch.rsqrt(
+            image_hidden.float().square().mean(dim=-1, keepdim=True) + 1.0e-5
+        )
+        final_normed = (1.0 + final_scale[:, None, :]) * (final_normed * (last_norm.float() + 1.0)) + final_shift[:, None, :]
+        image_patches = torch.nn.functional.linear(final_normed, last_weight, last_bias)
+        finite = bool(torch.isfinite(image_patches).all().item())
         peak_vram = torch.cuda.max_memory_allocated(device) / (1024 ** 2)
         elapsed = time.perf_counter() - started
         print(
             f"[RESULT] {'PASS' if finite and not failures else 'FAIL'}_FULL_DIT_STACK "
-            f"blocks=28/28 sequence={seq} hidden=6144 heads=48 kv_heads=12 "
+            f"blocks=28/28 patch_input={tuple(patch_input.shape)} image_tokens={tuple(image_tokens.shape)} "
+            f"patch_output={tuple(image_patches.shape)} heads=48 kv_heads=12 "
             f"load_s={total_load_ms/1000:.1f} forward_s={total_forward_ms/1000:.1f} "
             f"elapsed_s={elapsed:.1f} peak_vram_mib={peak_vram:.0f} "
             f"peak_ram_mib={peak_ram/(1024**2):.0f} finite={finite} failures={len(failures)}"
         )
     finally:
-        del x, tvec, cos, sin, block_map, reader
+        del x, tvec, cos, sin, block_map, reader, shared, first_weight, first_bias, last_weight, last_bias, last_norm, last_mod, patch_input, image_tokens, text_tokens, timestep_embedding, image_hidden, image_patches
         torch.cuda.empty_cache()
         gc.collect()
 
