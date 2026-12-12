@@ -91,8 +91,9 @@ def generate_image(prompt: str, steps: int = 8, width: int = 256, height: int = 
 
         def block_progress(event):
             completed = index * 28 + int(event["block"])
+            cancelling = bool(cancel_check and cancel_check())
             report(
-                "denoising",
+                "cancelling" if cancelling else "denoising",
                 f"Denoising · Step {index + 1}/{steps} · Block {event['block']}/28",
                 step=index + 1, total_steps=steps,
                 denoising_completed=completed, total_blocks=total_blocks,
