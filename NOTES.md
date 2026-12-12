@@ -225,3 +225,33 @@ that convention; it must be cross-checked against Krea's pipeline.
   are loaded to CUDA and no tensor/latent files are written.
 - This report is an inventory step, not yet a complete architecture
   implementation or a verified transformer loader.
+
+
+## Krea 2 transformer block inventory — runtime metadata confirmed — 2026-12-12
+
+- User ran the updated metadata-only inspector successfully against the
+  6.972 GiB Q4_K_M GGUF.
+- Architecture metadata: `qwen_image`; GGUF v3; 432 tensors.
+- Transformer core: exactly 28 contiguous blocks, indices 0–27, each with
+  13 tensors. Blocks 0–2 are 284.8 MiB each; blocks 3–27 are 233.1 MiB
+  each. Total block payload is approximately 6.6 GiB.
+- Each block exposes attention projections/gate, Q/K normalization scales,
+  modulation, pre/post normalization scales, and MLP gate/up/down weights.
+  Representative block 0 dimensions include model width 6144, attention
+  Q/K/O/gate projections 6144×6144, V/K projections 6144×1536, and MLP
+  intermediate width 16384.
+- Quantization: Q4_K 201 tensors / 5943.4 MiB; Q5_K 63 / 1189.6 MiB;
+  F32 167 / 5.7 MiB; F16 1 / 0.8 MiB.
+- There are 68 tensors outside `blocks.N`, totalling 458.4 MiB. They include
+  input/output projections, timestep MLP/projection, and text-fusion
+  layerwise/refiner components. The current diagnostic prints the first
+  24 shared tensors as a compact sample; full shared-tensor grouping remains
+  a follow-up inspection item.
+- Important precision distinction from user: the transformer can use FP16
+  compute/activation dtype on this GTX 1650. The VAE is separately kept in
+  FP32 because FP16 caused invalid decoder output and poor reconstruction
+  on this GPU. Do not generalize the VAE FP32 requirement to the transformer.
+  GGUF Q4_K/Q5_K weight storage is independent of the runtime activation
+  dtype; transformer compute precision must be chosen and tested separately.
+- These results are metadata inspection only. No transformer weights have
+  been loaded and no transformer runtime/kernel path has been tested yet.
