@@ -901,8 +901,8 @@ def benchmark_single_dit_block():
         angle = positions[:, axis:axis + 1] * freq[None, :]
         cos_parts.append(np.repeat(np.cos(angle), 2, axis=-1))
         sin_parts.append(np.repeat(np.sin(angle), 2, axis=-1))
-    cos = torch.tensor(np.concatenate(cos_parts, axis=-1), device=device)[None, None]
-    sin = torch.tensor(np.concatenate(sin_parts, axis=-1), device=device)[None, None]
+    cos = torch.tensor(np.concatenate(cos_parts, axis=-1), device=device, dtype=torch.float32)[None, None]
+    sin = torch.tensor(np.concatenate(sin_parts, axis=-1), device=device, dtype=torch.float32)[None, None]
 
     try:
         x = torch.randn((1, 16, 6144), device=device, dtype=torch.float32) * 0.02
