@@ -1236,7 +1236,6 @@ def main():
     parser.add_argument("--shared-map", action="store_true", help="Inspect shared transformer tensors without loading weights")
     parser.add_argument("--shared-dequant", action="store_true", help="Dequantize and validate all shared GGUF tensors sequentially")
     parser.add_argument("--shared-projections", action="store_true", help="Execute shared projections and text conditioning")
-    parser.add_argument("--dit-block", action="store_true", help="Execute one real Krea transformer block")
     parser.add_argument("--dit-stack", action="store_true", help="Execute all 28 real Krea transformer blocks sequentially")
     args = parser.parse_args()
 
@@ -1248,11 +1247,7 @@ def main():
         benchmark_dit_stack()
         return
 
-    if args.dit_block:
-        benchmark_single_dit_block()
-        return
-
-    if args.image is None and not any((args.schema_only, args.gguf_only, args.dtype_only, args.gguf_tensor_bench, args.tiled_bench, args.parallel_dequant, args.block_dequant, args.shared_map, args.shared_dequant, args.dit_block)):
+    if args.image is None and not any((args.schema_only, args.gguf_only, args.dtype_only, args.gguf_tensor_bench, args.tiled_bench, args.parallel_dequant, args.block_dequant, args.shared_map, args.shared_dequant)):
         benchmark_shared_projection_execution()
         benchmark_dit_stack()
         return
