@@ -497,6 +497,61 @@ def benchmark_tiled_gguf_execution():
     del reader
     print(f"[RESULT] {'PASS' if all_passed else 'FAIL'}_TILED_GGUF_EXECUTION (real Q4_K/Q5_K tensors; no files written)")
 
+
+def benchmark_parallel_tiled_dequant():
+    """Measure bounded parallel CPU dequantization of real GGUF row tiles."""
+    from concurrent.futures import ThreadPoolExecutor
+    from management.settings import KREA_TRANSFORMER_GGUF_PATH
+    from gguf import GGUFReader
+    from gguf.quants import dequantize
+
+    path = Path(KREA_TRANSFORMER_GGUF_PATH)
+    if not path.is_file():
+        raise FileNotFoundError(f"Krea transformer GGUF not found: {path}")
+    reader = GGUFReader(str(path), mode="r")
+    tensors = [
+        next((t for t in reader.tensors if t.name == "blocks.0.attn.wo.weight" and t.tensor_type.name == "Q5_K"), None),
+        next((t for t in reader.tensors if t.name.startswith("blocks.") and t.tensor_type.name == "Q4_K" and len(t.shape) == 2 and min(int(v) for v in t.shape) >= 1024), None),
+    ]
+    if any(t is None for t in tensors):
+        raise RuntimeError("Could not locate representative Q4_K/Q5_K projections.")
+
+    process = psutil.Process(os.getpid())
+    print("[START] Krea parallel tiled dequantization benchmark")
+    print("[NOTE] CPU-only test; bounded in-flight tiles; no GPU tensors or files.")
+    passed_all = True
+    for tensor in tensors:
+        raw = tensor.data
+        reference = dequantize(raw, tensor.tensor_type)
+        tile_rows = 256
+        ranges = [(i, min(i + tile_rows, raw.shape[0])) for i in range(0, raw.shape[0], tile_rows)]
+        print(f"[TENSOR] {tensor.name} {tensor.tensor_type.name} rows={raw.shape[0]} tile_rows={tile_rows}")
+        for workers in (1, 2, 4, 8):
+            rss_start = process.memory_info().rss / (1024 ** 2)
+            rss_peak = rss_start
+            max_error = 0.0
+            started = time.perf_counter()
+            with ThreadPoolExecutor(max_workers=workers) as pool:
+                for offset in range(0, len(ranges), workers):
+                    batch = ranges[offset:offset + workers]
+                    futures = [
+                        pool.submit(dequantize, raw[a:b], tensor.tensor_type)
+                        for a, b in batch
+                    ]
+                    for (a, b), future in zip(batch, futures):
+                        tile = future.result()
+                        err = float(np.max(np.abs(tile - reference[a:b])))
+                        max_error = max(max_error, err)
+                        rss_peak = max(rss_peak, process.memory_info().rss / (1024 ** 2))
+                        del tile
+            elapsed_ms = (time.perf_counter() - started) * 1000.0
+            passed = max_error <= 1e-6
+            passed_all = passed_all and passed
+            print(f"[RUN] workers={workers} total_ms={elapsed_ms:.1f} host_peak_delta_mib={rss_peak-rss_start:.1f} max_err={max_error:.3g} {'PASS' if passed else 'FAIL'}")
+        del reference
+    del reader
+    print(f"[RESULT] {'PASS' if passed_all else 'FAIL'}_PARALLEL_TILED_DEQUANT (Q4_K/Q5_K; bounded memory; no files written)")
+
 def main():
     parser = argparse.ArgumentParser(description="Krea 2 diagnostics and transformer benchmarks")
     parser.add_argument("--image", type=Path, help="Input image; opens a picker if omitted")
@@ -506,6 +561,7 @@ def main():
     parser.add_argument("--dtype-only", action="store_true", help="Run synthetic FP16 versus FP32 CUDA GEMMs")
     parser.add_argument("--gguf-tensor-bench", action="store_true", help="Dequantize and benchmark real Q4_K/Q5_K GGUF projections")
     parser.add_argument("--tiled-bench", action="store_true", help="Compare full and tiled execution on real Q4_K/Q5_K tensors")
+    parser.add_argument("--parallel-dequant", action="store_true", help="Benchmark bounded parallel CPU dequantization")
     args = parser.parse_args()
 
     if args.schema_only:
@@ -524,7 +580,11 @@ def main():
         benchmark_real_gguf_tensors()
         return
 
-    if args.tiled_bench or args.image is None:
+    if args.parallel_dequant or (args.image is None and not args.tiled_bench):
+        benchmark_parallel_tiled_dequant()
+        return
+
+    if args.tiled_bench:
         benchmark_tiled_gguf_execution()
         return
 
