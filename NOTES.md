@@ -193,3 +193,13 @@ that convention; it must be cross-checked against Krea's pipeline.
 - Added `KREA_TRANSFORMER_GGUF_PATH` to `management/settings.py`; the existing VAE path remains unchanged.
 - The GGUF has not yet been parsed or loaded. Next task is a metadata-only inventory (GGUF version, architecture metadata, tensor count, tensor names/shapes/types, block count and approximate storage by quant type) through the existing root `debug.py`, launched with PyCharm Run and without command-line arguments.
 - Do not load transformer weights onto CUDA during inspection. Do not write tensor dumps or intermediate files. Keep diagnostic output compact.
+
+
+## Transformer GGUF metadata inspector — 2026-12-12
+
+- Added `KREA_TRANSFORMER_GGUF_PATH` to `management/settings.py` using the user's supplied local path.
+- Extended the existing root `debug.py`: pressing Run with no arguments now performs a metadata-only GGUF inventory. Supplying an image path still runs the VAE round-trip; `--schema-only` still runs the VAE schema audit.
+- Inspector uses the `gguf` Python reader in read-only mode. Tensor data is memory-mapped for metadata access; no model weights are copied to CUDA, no tensors are enumerated line-by-line, and no files are written.
+- Output is intentionally compact: GGUF version, selected architecture metadata, tensor count, quantization type counts and byte totals, detected block-index range, largest detected blocks, and eight sample tensor names/shapes/types.
+- Added `gguf>=0.17.0` to requirements. If unavailable in the active PyCharm interpreter, install project requirements in that interpreter.
+- Pending: user-run metadata inspection. Do not infer architecture, block count, or quantization breakdown until actual GGUF output is received.
