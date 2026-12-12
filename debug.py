@@ -221,19 +221,96 @@ def inspect_transformer_gguf():
     print("[RESULT] PASS_GGUF_METADATA_ONLY (no model weights loaded; no files written)")
     del tensors, reader
 
+
+def benchmark_transformer_dtypes():
+    """Compare CUDA FP16 and FP32 GEMMs using dimensions from the actual GGUF blocks."""
+    if not torch.cuda.is_available():
+        raise RuntimeError("This benchmark requires CUDA; no CPU fallback is reported as a GPU result.")
+    device = torch.device("cuda")
+    print("[START] Krea 2 transformer compute dtype benchmark")
+    print(f"[GPU] {torch.cuda.get_device_name(0)}")
+    print(f"[ENV] torch={torch.__version__} cuda={torch.version.cuda}")
+    print("[NOTE] Synthetic GEMMs use real GGUF projection dimensions; GGUF weights are not loaded.")
+    print("[NOTE] This isolates GPU compute dtype speed, not full-model generation speed.")
+
+    cases = [
+        ("attention_6144x6144", 6144, 6144),
+        ("mlp_up_6144x16384", 6144, 16384),
+        ("mlp_down_16384x6144", 16384, 6144),
+    ]
+    token_counts = (64, 256)
+    results = []
+    torch.cuda.empty_cache()
+
+    for label, in_features, out_features in cases:
+        for tokens in token_counts:
+            print(f"[CASE] {label} tokens={tokens}")
+            x32 = torch.randn((tokens, in_features), device=device, dtype=torch.float32)
+            w32 = torch.randn((in_features, out_features), device=device, dtype=torch.float32)
+            case_outputs = {}
+            for dtype_name, dtype in (("fp32", torch.float32), ("fp16", torch.float16)):
+                x = x32 if dtype == torch.float32 else x32.to(dtype)
+                weight = w32 if dtype == torch.float32 else w32.to(dtype)
+                torch.cuda.synchronize()
+                try:
+                    _ = torch.matmul(x, weight)
+                    torch.cuda.synchronize()
+                    timings = []
+                    output = None
+                    for _iteration in range(4):
+                        started = time.perf_counter()
+                        output = torch.matmul(x, weight)
+                        torch.cuda.synchronize()
+                        timings.append((time.perf_counter() - started) * 1000.0)
+                    median_ms = float(np.median(timings[1:]))
+                    if not torch.isfinite(output).all().item():
+                        raise RuntimeError(f"{dtype_name} produced non-finite output")
+                    case_outputs[dtype_name] = output.float()
+                    peak_mb = torch.cuda.max_memory_allocated() / (1024 ** 2)
+                    print(f"[TIMING] {dtype_name} median_ms={median_ms:.3f} peak_allocated_mib={peak_mb:.1f}")
+                    results.append({"case": label, "tokens": tokens, "dtype": dtype_name, "median_ms": median_ms})
+                    del output
+                finally:
+                    if dtype == torch.float16:
+                        del weight, x
+                    torch.cuda.empty_cache()
+
+            fp32_output = case_outputs["fp32"]
+            fp16_output = case_outputs["fp16"]
+            abs_error = (fp16_output - fp32_output).abs()
+            mae = float(abs_error.mean().item())
+            max_error = float(abs_error.max().item())
+            fp32_ms = next(r["median_ms"] for r in results if r["case"] == label and r["tokens"] == tokens and r["dtype"] == "fp32")
+            fp16_ms = next(r["median_ms"] for r in results if r["case"] == label and r["tokens"] == tokens and r["dtype"] == "fp16")
+            print(f"[COMPARE] fp16_vs_fp32_max_abs={max_error:.6g} mean_abs={mae:.6g} speedup={fp32_ms / fp16_ms:.3f}x")
+            del fp32_output, fp16_output, abs_error, x32, w32
+            torch.cuda.empty_cache()
+
+    faster = sum(1 for r in results if r["dtype"] == "fp16" and r["median_ms"] < next(
+        other["median_ms"] for other in results
+        if other["case"] == r["case"] and other["tokens"] == r["tokens"] and other["dtype"] == "fp32"
+    ))
+    print(f"[SUMMARY] fp16_faster_cases={faster}/{len(cases) * len(token_counts)}")
+    print("[RESULT] PASS_DTYPE_BENCHMARK (synthetic projection GEMMs; no model weights loaded; no files written)")
+
 def main():
-    parser = argparse.ArgumentParser(description="Qwen-Image VAE round-trip test")
+    parser = argparse.ArgumentParser(description="Krea 2 diagnostics and transformer dtype benchmark")
     parser.add_argument("--image", type=Path, help="Input image; opens a picker if omitted")
     parser.add_argument("--schema-only", action="store_true", help="Run metadata-only checkpoint schema audit")
     parser.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
+    parser.add_argument("--gguf-only", action="store_true", help="Run metadata-only GGUF inventory")
     args = parser.parse_args()
 
     if args.schema_only:
         inspect_checkpoint()
         return
 
-    if args.image is None:
+    if args.gguf_only:
         inspect_transformer_gguf()
+        return
+
+    if args.image is None:
+        benchmark_transformer_dtypes()
         return
 
     image_path = args.image
