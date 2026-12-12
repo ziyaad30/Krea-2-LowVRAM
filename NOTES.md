@@ -320,3 +320,11 @@ that convention; it must be cross-checked against Krea's pipeline.
 - Q5_K best observed setting: 4 workers at 282.2 ms; Q4_K best: 2 workers at 236.5 ms. Eight workers regressed for both, so higher concurrency is not assumed to help.
 - Updated the executable diagnostic to tune 1/2/4 workers against 128/256/512-row tiles, with three repeats and median timing. It reports the best configuration per tensor while validating every tile against the full reference.
 - Run `debug.py` with no arguments in PyCharm. No files are written.
+
+
+## Tiled dequant tuning results — GTX 1650
+
+- Three-repeat tuning passed all 18 Q4_K/Q5_K configurations with exact equality against the full dequantized reference.
+- Best Q5_K result: 128-row tiles, 2 workers, 265.6 ms median.
+- Best Q4_K result: 256-row tiles, 2 workers, 229.4 ms median.
+- Four workers and 512-row tiles did not improve the best timings. The next diagnostic measures complete-block FP32 dequantization and retained CPU RAM for two representative blocks, which informs block-swapped weight reuse across denoising steps.
