@@ -1145,7 +1145,7 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
     predicted_latents = None
     failures = []
     total_load_ms = 0.0
-    total_forward_ms = 0.0
+    total_dispatch_ms = 0.0
     peak_ram = psutil.Process(os.getpid()).memory_info().rss
     started = time.perf_counter()
 
@@ -1305,8 +1305,8 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
                 x = x + postgate * linear(hidden, "mlp.down.weight")
                 # Avoid a device-wide barrier on every transformer block.
                 # The final prediction receives the finite-value validation.
-                forward_ms = (time.perf_counter() - forward_started) * 1000.0
-                total_forward_ms += forward_ms
+                dispatch_ms = (time.perf_counter() - forward_started) * 1000.0
+                total_dispatch_ms += dispatch_ms
                 peak_ram = max(peak_ram, psutil.Process(os.getpid()).memory_info().rss)
                 block_elapsed = time.perf_counter() - block_started
                 if progress:
@@ -1314,7 +1314,7 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
                 print(
                     f"[PROGRESS] denoising_block={block_id + 1:02d}/28 "
                     f"load_ms={load_ms:.0f} projection_decode_ms={projection_dequant_ms:.0f} "
-                    f"forward_ms={forward_ms:.0f} ram_mib={psutil.Process(os.getpid()).memory_info().rss/(1024**2):.0f}",
+                    f"dispatch_ms={dispatch_ms:.0f} ram_mib={psutil.Process(os.getpid()).memory_info().rss/(1024**2):.0f}",
                     flush=True,
                 )
                 del weights, adapter_weights, mod, prescale, preshift, pregate, postscale, postshift, postgate
@@ -1358,7 +1358,7 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
             f"blocks=28/28 image_kind={image_kind} patch_input={tuple(patch_input.shape)} "
             f"image_tokens={tuple(image_tokens.shape)} patch_output={tuple(image_patches.shape)} "
             f"predicted_latents={tuple(predicted_latents.shape)} heads=48 kv_heads=12 "
-            f"load_s={total_load_ms/1000:.1f} forward_s={total_forward_ms/1000:.1f} "
+            f"load_s={total_load_ms/1000:.1f} dispatch_s={total_dispatch_ms/1000:.1f} "
             f"elapsed_s={elapsed:.1f} peak_vram_mib={peak_vram:.0f} "
             f"peak_ram_mib={peak_ram/(1024**2):.0f} finite={finite} failures={len(failures)}"
         )
