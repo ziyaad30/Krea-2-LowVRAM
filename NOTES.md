@@ -546,3 +546,15 @@ that convention; it must be cross-checked against Krea's pipeline.
 - The child sends only the real Qwen layer-tap array back to the parent and exits. Process termination unloads llama.cpp Python/native modules and releases its CUDA/RAM allocations before Krea weights are loaded.
 - The parent then runs learned shared text conditioning and all 28 Krea DiT blocks.
 - `debug_text_encoder.py` is retired as an entrypoint; use `krea_debug.py`.
+
+
+## Real VAE latent patches connected to Krea DiT — 2026-12-12
+
+- The integrated `krea_debug.py` path now selects a real image, runs the standalone Qwen-Image VAE encoder, applies the configured transformer latent normalization, and releases the VAE/CUDA allocations before loading DiT blocks.
+- VAE image padding is configurable; the integrated path pads to a multiple of 16 so the 8x VAE latent grid is divisible by the Krea 2x2 patch size.
+- `benchmark_dit_stack` accepts normalized real latents shaped `[1,16,1,H,W]`, patchifies them in channel/2x2 spatial order, and derives the image RoPE grid from the actual latent dimensions.
+- A patchify/unpatchify exact round-trip check validates input ordering. The 28-block output is also unpatchified to a predicted latent tensor and checked for finite values.
+- The existing synthetic 2x4 patch diagnostic remains available when no latent array is passed.
+- The Qwen encoder still runs in its isolated spawned process; Torch/Krea diagnostics are imported only after that worker exits.
+- Remote source wiring and static content checks completed. **The new real-image VAE-to-DiT path has not yet been run on the user's Windows/PyCharm environment.**
+- Next user run: pull main and run `krea_debug.py`; choose a moderate image (e.g. 448x256 or 512x320) when prompted. Report only `[FAIL]`, `[VAE]`, `[DIT_INPUT]`, and final `[RESULT]` lines if anything fails.
