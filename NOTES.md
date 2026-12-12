@@ -278,3 +278,11 @@ that convention; it must be cross-checked against Krea's pipeline.
   FP32 is now an empirical benchmark question.
 - Pending: user-run PyCharm benchmark on the GTX 1650. No performance winner
   is assumed until the measured output is returned.
+
+
+### Follow-up dtype timing validation
+
+- The first GTX 1650 run showed FP32 faster than FP16 in all six synthetic GEMM cases (FP32 advantage 5.7×–9.1×).
+- Updated the executable benchmark to use CUDA events over repeated batches of operations, with warm-up and five timing samples. It now also reports CUDA compute capability, VRAM size, and the TF32 matmul setting.
+- This second run checks that the result is not an artifact of Python wall-clock timing and synchronization overhead. It remains a synthetic GEMM benchmark, not a complete Krea generation benchmark.
+- Pending: rerun `debug.py` from PyCharm and compare the updated measurements.
