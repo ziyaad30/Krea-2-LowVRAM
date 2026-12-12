@@ -609,8 +609,8 @@ def benchmark_block_dequantization():
         for tensor in tensors:
             raw = tensor.data
             # Dequantize one output-row tile, execute it, then release it.
-            full_shape = tuple(int(v) for v in dequantize(raw[:1], tensor.tensor_type).shape)
-            out_rows, in_features = full_shape[0], full_shape[1]
+            out_rows = int(tensor.shape[0])
+            in_features = int(tensor.shape[1])
             x = torch.randn((256, in_features), device=device, dtype=torch.float32)
             for row_start in range(0, out_rows, tile_rows):
                 row_stop = min(row_start + tile_rows, out_rows)
