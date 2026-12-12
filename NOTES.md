@@ -626,3 +626,13 @@ that convention; it must be cross-checked against Krea's pipeline.
 - **Runtime validation is pending.** Static source verification confirms the prompt handoff, per-step timestep input, scheduler update, latent return, and VAE decode are wired; it does not prove a generated image yet.
 - First user run: pull latest `main`, open `krea_debug.py` in PyCharm, press Run, enter a prompt, accept defaults (8 steps, 256x256). Return only the final `[RESULT]` line or the `[FAIL]` line.
 - Maximum-resolution testing remains mandatory after the first successful image: progressively test larger dimensions on the actual GTX 1650 4GB / 16GB RAM system and record the largest reliable size plus first failing size, peak VRAM/RAM and runtime.
+
+
+## Flask Studio UI — 2026-12-12
+
+- The project entry point is now root `app.py`: run it directly with the PyCharm Run button; Flask serves the interface at `http://127.0.0.1:7860`. No CLI prompts or command-line arguments are used.
+- Added a custom dark, asymmetrical Studio interface (not the default centered blue Flask styling): left navigation rail, prompt editor, composition presets/custom dimensions, configurable inference steps, canvas preview, live activity/progress, elapsed time, and error reporting.
+- Generation runs on a background thread; Flask remains responsive and exposes `/api/generate` and `/api/status`.
+- `krea_debug.py` now exposes `generate_image(prompt, steps, width, height, progress)` for the web app. Existing T2I sampling, isolated Qwen worker exit before Torch import, scheduler, and FP32 VAE decode are preserved. I2I code was not changed.
+- Added Flask to requirements and updated README launch instructions. Generated PNGs are saved under `outputs/`; no intermediate latents are written.
+- Source-level changes pushed and fetched back for verification. Windows/PyCharm runtime and an actual generation through the browser remain untested pending the user's run.
