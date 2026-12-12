@@ -328,3 +328,34 @@ that convention; it must be cross-checked against Krea's pipeline.
 - Best Q5_K result: 128-row tiles, 2 workers, 265.6 ms median.
 - Best Q4_K result: 256-row tiles, 2 workers, 229.4 ms median.
 - Four workers and 512-row tiles did not improve the best timings. The next diagnostic measures complete-block FP32 dequantization and retained CPU RAM for two representative blocks, which informs block-swapped weight reuse across denoising steps.
+
+
+## Qwen3-VL text encoder integration — 2026-12-12
+
+- User supplied the working low-level llama.cpp encoder pattern previously
+  used with UMT5 GGUF: load model/vocab/context through the C API, tokenize,
+  create a batch, evaluate, and copy per-token output pointers into NumPy.
+- For Qwen3-VL, the executable diagnostic uses `llama_decode()` (not
+  UMT5's `llama_encode()`). Configured GGUF:
+  `C:\\Users\\User\\PycharmProjects\\pythonProject\\models\\text_encoders\\Qwen3VL-4B-Instruct-Q4_K_M.gguf`.
+- User ran `debug_text_encoder.py`: 13 tokens, embedding width 2560,
+  shape (13,2560), all finite, elapsed 3.0 s. Result:
+  `PASS_FINAL_TOKEN_EMBEDDINGS`. This confirms final per-token embeddings
+  and the expected Krea text width; it does not confirm intermediate taps.
+- Binding API discovery returned candidates including
+  `llama_get_layer_output`, `llama_get_embeddings`,
+  `llama_get_embeddings_ith`, and `llama_get_embeddings_seq`.
+- Updated `debug_text_encoder.py` to probe the custom
+  `llama_get_layer_output(ctx, &token_count, &embedding_width)` ABI seen
+  in the user's earlier custom llama.cpp integration. It checks returned
+  shape/finiteness and compares against the final per-token embeddings.
+  This ABI has no layer-index argument, so a successful call alone cannot
+  establish access to 12 distinct hidden-state layers.
+- Latest diagnostic update commit: `0cdf23fca445c7c06f46be4b117df76a8e1c1dad`.
+- Pending user-run test: report `[LAYER_OUTPUT]`, `[RESULT]`, and any
+  `[FAIL]`. If the custom function only returns the final layer, next
+  investigate the installed llama.cpp source/build or add an explicit
+  per-layer capture callback/API. Do not claim 12 taps are available until
+  twelve distinct [tokens,2560] outputs are verified.
+- Keep the proven final-embedding path intact. No encoder tensors or
+  intermediate outputs are written to disk.
