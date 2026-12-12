@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import gc
+import secrets
 import os
 import sys
 import time
@@ -29,7 +30,7 @@ def _save_image(decoded, path: Path, width: int, height: int):
     image.save(path)
 
 
-def generate_image(prompt: str, steps: int = 8, width: int = 256, height: int = 256, progress=None, trim_block: int = 7, cancel_check=None):
+def generate_image(prompt: str, steps: int = 8, width: int = 256, height: int = 256, progress=None, trim_block: int = 7, cancel_check=None, seed: int = -1):
     prompt = prompt.strip()
     if not prompt:
         raise ValueError("Prompt cannot be empty")
@@ -72,7 +73,11 @@ def generate_image(prompt: str, steps: int = 8, width: int = 256, height: int = 
     gc.collect()
 
     device = torch.device("cuda")
-    generator = torch.Generator(device=device).manual_seed(42)
+    if seed < -1:
+        raise ValueError("Seed must be -1 (random) or a non-negative integer.")
+    actual_seed = secrets.randbelow(2**32) if seed == -1 else seed
+    generator = torch.Generator(device=device).manual_seed(actual_seed)
+    report("starting", f"Using seed {actual_seed}", seed=actual_seed, requested_seed=seed)
     latents = torch.randn(
         (1, 16, 1, latent_h, latent_w),
         generator=generator, device=device, dtype=torch.float32
