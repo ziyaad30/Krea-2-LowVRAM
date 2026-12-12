@@ -840,13 +840,15 @@ def benchmark_shared_projection_execution(conditioning_input=None):
         f"tokens={seq} tile_rows={tile_rows} peak_vram_mib={peak_vram/(1024**2):.0f} "
         f"elapsed_s={elapsed:.1f} failures={len(failures)}"
     )
+    caption_result = np.ascontiguousarray(caption.detach().float().cpu().numpy())
     del matrices, shared, reader, feats, x, caption, h, w1, w2, b1, b2, text_norm
     torch.cuda.empty_cache()
     gc.collect()
+    return caption_result
 
 
-def benchmark_dit_stack():
-    """Run the complete 28-block Krea transformer stack with one resident block at a time."""
+def benchmark_dit_stack(text_conditioning=None):
+    """Run all 28 real Krea blocks using real Qwen-derived text tokens and a test latent patch grid."""
     from management.settings import KREA_TRANSFORMER_GGUF_PATH
     from gguf import GGUFReader
     from gguf.quants import dequantize
@@ -883,13 +885,28 @@ def benchmark_dit_stack():
     gc.collect()
     torch.cuda.reset_peak_memory_stats(device)
 
-    # Eight text rows followed by eight image-patch rows. This is a
-    # deterministic synthetic sequence to validate the full real-weight stack.
-    seq = 16
+    # Real caption tokens precede eight image patches. Only the patch payload
+    # remains synthetic in this milestone; text features come from Qwen3-VL.
+    if text_conditioning is None:
+        text_tokens = torch.randn((1, 8, 6144), device=device, dtype=torch.float32) * 0.02
+        text_count = 8
+        text_kind = "synthetic"
+    else:
+        text_array = np.asarray(text_conditioning, dtype=np.float32)
+        if text_array.ndim != 3 or text_array.shape[0] != 1 or text_array.shape[2] != 6144:
+            raise ValueError(f"Expected caption conditioning [1,text_tokens,6144], got {text_array.shape}")
+        if not np.isfinite(text_array).all():
+            raise ValueError("Caption conditioning contains NaN or Inf")
+        text_count = int(text_array.shape[1])
+        text_tokens = torch.from_numpy(np.ascontiguousarray(text_array)).to(device=device)
+        text_kind = "real_qwen3vl"
+    image_count = 8
+    seq = text_count + image_count
     positions = np.zeros((seq, 3), dtype=np.float64)
     gh, gw = np.meshgrid(np.arange(2), np.arange(4), indexing="ij")
-    positions[8:, 1] = gh.reshape(-1)
-    positions[8:, 2] = gw.reshape(-1)
+    positions[text_count:, 1] = gh.reshape(-1)
+    positions[text_count:, 2] = gw.reshape(-1)
+    print(f"[DIT_INPUT] text_kind={text_kind} text_tokens={text_count} image_tokens={image_count} seq={seq}", flush=True)
     cos_parts, sin_parts = [], []
     for axis, dim in enumerate((32, 48, 48)):
         freq = 1.0 / (1000.0 ** (np.arange(0, dim, 2, dtype=np.float64) / dim))
@@ -973,7 +990,6 @@ def benchmark_dit_stack():
     last_mod = shared_tensor("last.modulation.lin")
     patch_input = torch.randn((1, 8, 64), device=device, dtype=torch.float32) * 0.02
     image_tokens = torch.nn.functional.linear(patch_input, first_weight, first_bias)
-    text_tokens = torch.randn((1, 8, 6144), device=device, dtype=torch.float32) * 0.02
     x = torch.cat((text_tokens, image_tokens), dim=1)
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -1076,7 +1092,7 @@ def benchmark_dit_stack():
 
         torch.cuda.synchronize()
         # Final modulation and 2x2 patch output projection (64 channels/patch).
-        image_hidden = x[:, 8:, :]
+        image_hidden = x[:, text_count:, :]
         final_mod = timestep_embedding + last_mod
         if tuple(final_mod.shape) != (2, 6144):
             raise RuntimeError(f"Final modulation shape={tuple(final_mod.shape)} expected=(2, 6144)")
