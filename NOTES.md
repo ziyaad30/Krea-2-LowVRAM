@@ -613,3 +613,16 @@ that convention; it must be cross-checked against Krea's pipeline.
 - Increase resolution progressively using valid model dimensions, recording the largest successful size and the first failing size. Keep the test configurable and avoid writing intermediate latents or debug tensors to disk; only the final test image may be saved.
 - This benchmark is part of completion, not an optional later optimization.
 
+
+
+## First complete Krea Turbo T2I generation path wired — 2026-12-12
+
+- `krea_debug.py` is now the text-to-image generation launcher: it asks for a prompt, step count (default 8), width and height (default 256x256).
+- The isolated Qwen worker receives the user's prompt. Parent Torch/CUDA imports occur only after the worker exits and llama.cpp is unloaded.
+- The launcher initializes Gaussian noise, builds the Krea Turbo FlowMatch Euler schedule (mu=1.15), passes the per-step shifted timestep into the actual 28-block DiT, and applies the Euler velocity update on every step.
+- The DiT forward now returns its predicted latent velocity to the sampler. The completed latent is denormalized with the Qwen-Image VAE latent mean/std, decoded with the validated FP32 VAE, and saved as a PNG under `outputs/`.
+- CFG remains disabled (guidance 0.0). Step count is configurable and must be positive. Width and height must be positive multiples of 16.
+- No image-to-image path or input image picker is included. No intermediate latent/tensor files are written.
+- **Runtime validation is pending.** Static source verification confirms the prompt handoff, per-step timestep input, scheduler update, latent return, and VAE decode are wired; it does not prove a generated image yet.
+- First user run: pull latest `main`, open `krea_debug.py` in PyCharm, press Run, enter a prompt, accept defaults (8 steps, 256x256). Return only the final `[RESULT]` line or the `[FAIL]` line.
+- Maximum-resolution testing remains mandatory after the first successful image: progressively test larger dimensions on the actual GTX 1650 4GB / 16GB RAM system and record the largest reliable size plus first failing size, peak VRAM/RAM and runtime.
