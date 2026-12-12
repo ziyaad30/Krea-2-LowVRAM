@@ -636,3 +636,11 @@ that convention; it must be cross-checked against Krea's pipeline.
 - `krea_debug.py` now exposes `generate_image(prompt, steps, width, height, progress)` for the web app. Existing T2I sampling, isolated Qwen worker exit before Torch import, scheduler, and FP32 VAE decode are preserved. I2I code was not changed.
 - Added Flask to requirements and updated README launch instructions. Generated PNGs are saved under `outputs/`; no intermediate latents are written.
 - Source-level changes pushed and fetched back for verification. Windows/PyCharm runtime and an actual generation through the browser remain untested pending the user's run.
+
+
+## Live ETA display — 2026-12-12
+
+- Live Activity displays elapsed time and a remaining-time estimate side by side.
+- ETA uses measured sampler-step durations (rolling average of the latest three completed steps), plus a small final VAE allowance. It displays “Estimating…” until the first sampling step completes and updates after each subsequent step.
+- The progress bar and step count continue to reflect completed DiT sampling steps. ETA is approximate; initial Qwen/model setup is not included in its per-step rate.
+- Runtime validation remains pending on the user’s machine.
