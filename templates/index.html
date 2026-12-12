@@ -63,7 +63,7 @@
           <div class="canvas-foot"><span id="image-dimensions">256 × 256 PX</span><a id="open-image" href="#" target="_blank" hidden>OPEN FULL SIZE ↗</a></div>
         </div>
         <div class="activity panel">
-          <div class="activity-head"><div><span class="section-index">05</span><h2>Live activity</h2></div><span id="elapsed">00:00</span></div>
+          <div class="activity-head"><div><span class="section-index">05</span><h2>Live activity</h2></div><div class="time-metrics"><span>ELAPSED <b id="elapsed">00:00</b></span><span>ETA <b id="eta">—</b></span></div></div>
           <div class="activity-status"><span id="activity-dot" class="activity-dot"></span><span id="activity-message">Engine standing by</span><span id="step-count">—</span></div>
           <div class="progress-track"><div id="progress-bar"></div></div>
           <div class="activity-bottom"><span id="activity-stage">READY</span><span>QWEN 3 VL <i>→</i> KREA DIT <i>→</i> QWEN VAE</span></div>
@@ -90,7 +90,7 @@ async function refresh(){
  setBusy(s.running);$('activity-message').textContent=s.message||'Engine standing by';$('activity-stage').textContent=(s.stage||'ready').replaceAll('_',' ').toUpperCase();
  $('step-count').textContent=s.total_steps?(s.step||0)+' / '+s.total_steps:'—';
  $('progress-bar').style.width=s.total_steps?((s.step||0)/s.total_steps*100)+'%':(s.running?'8%':'0%');
- $('elapsed').textContent=fmt(s.elapsed_s||0);$('canvas-status').textContent=s.running?'RENDERING':s.stage==='complete'?'RENDER COMPLETE':s.stage==='error'?'RENDER ERROR':'AWAITING INPUT';
+ $('elapsed').textContent=fmt(s.elapsed_s||0);$('eta').textContent=s.stage==='complete'?'00:00':s.eta_s==null?(s.running?'Estimating…':'—'):fmt(s.eta_s);$('canvas-status').textContent=s.running?'RENDERING':s.stage==='complete'?'RENDER COMPLETE':s.stage==='error'?'RENDER ERROR':'AWAITING INPUT';
  $('overlay-title').textContent=s.stage==='sampling'?'SAMPLING':'GENERATING';$('overlay-subtitle').textContent=s.message||'Working…';
  $('error-message').hidden=!s.error;$('error-message').textContent=s.error||'';
  if(s.image){document.querySelector('.empty-art').hidden=true;$('result-image').src=s.image+'?t='+Date.now();$('result-image').hidden=false;$('open-image').href=s.image;$('open-image').hidden=false;}
