@@ -66,12 +66,6 @@ def generate_image(prompt: str, steps: int = 8, width: int = 256, height: int = 
     if not torch.cuda.is_available():
         raise RuntimeError("Krea T2I generation requires CUDA")
 
-    report("conditioning", "Building caption conditioning…")
-    caption = benchmark_shared_projection_execution(qwen_taps)
-    check_cancel()
-    del qwen_taps
-    gc.collect()
-
     device = torch.device("cuda")
     lora_state = None
     lora_scale = 1.0
@@ -93,6 +87,14 @@ def generate_image(prompt: str, steps: int = 8, width: int = 256, height: int = 
         print(f"[LORA] enabled=True tensors={len(lora_state)} strength={lora_scale:g} path={lora_path}", flush=True)
     else:
         print("[LORA] enabled=False (checkpoint not loaded)", flush=True)
+
+    report("conditioning", "Building caption conditioning…")
+    caption = benchmark_shared_projection_execution(
+        qwen_taps, lora_state=lora_state, lora_scale=lora_scale
+    )
+    check_cancel()
+    del qwen_taps
+    gc.collect()
     if seed < -1:
         raise ValueError("Seed must be -1 (random) or a non-negative integer.")
     actual_seed = secrets.randbelow(2**32) if seed == -1 else seed
