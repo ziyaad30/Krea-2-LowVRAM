@@ -26,6 +26,67 @@ TEST_PROMPT = "A small red bird sitting on a branch in soft morning light."
 MAX_TOKENS = 256
 
 
+
+_LOG_CALLBACK = None
+
+
+def _disable_llama_cpp_logging():
+    """Disable native llama.cpp log output, not just Python stderr."""
+    global _LOG_CALLBACK
+    setter = getattr(llama_cpp, "llama_log_set", None)
+    if setter is None:
+        try:
+            import llama_cpp.llama_cpp as binding
+            setter = getattr(binding, "llama_log_set", None)
+        except Exception:
+            setter = None
+    if setter is None:
+        print("[LOG] llama_cpp_verbose=off native_callback=unavailable", flush=True)
+        return False
+    callback_type = ctypes.CFUNCTYPE(
+        None, ctypes.c_int, ctypes.c_char_p, ctypes.c_void_p
+    )
+    _LOG_CALLBACK = callback_type(lambda level, message, user_data: None)
+    try:
+        setter(_LOG_CALLBACK, None)
+        print("[LOG] llama_cpp_verbose=off native_callback=installed", flush=True)
+        return True
+    except Exception as exc:
+        _LOG_CALLBACK = None
+        print(
+            f"[LOG] llama_cpp_verbose=off native_callback=failed "
+            f"reason={type(exc).__name__}",
+            flush=True,
+        )
+        return False
+
+
+def _describe_layer_api(binding):
+    fn = getattr(binding, "llama_get_layer_output", None)
+    if fn is None:
+        fn = getattr(llama_cpp, "llama_get_layer_output", None)
+    if fn is None:
+        print("[LAYER_API] present=False", flush=True)
+        return
+    try:
+        import inspect
+        signature = str(inspect.signature(fn))
+    except Exception:
+        signature = "unavailable"
+    argtypes = getattr(fn, "argtypes", None)
+    argnames = (
+        ",".join(getattr(x, "__name__", str(x)) for x in argtypes)
+        if argtypes else "unspecified"
+    )
+    doc = (getattr(fn, "__doc__", None) or "").strip().splitlines()
+    docline = doc[0][:100] if doc else "none"
+    print(
+        f"[LAYER_API] present=True signature={signature[:120]} "
+        f"argtypes={argnames[:120]} doc={docline}",
+        flush=True,
+    )
+
+
 def _api_names():
     names = set(dir(llama_cpp))
     try:
@@ -124,7 +185,9 @@ def run():
     if not MODEL_PATH.is_file():
         raise FileNotFoundError(str(MODEL_PATH))
 
+    _disable_llama_cpp_logging()
     binding, candidates = _api_names()
+    _describe_layer_api(binding)
     print(f"[API] layer_output_candidates={','.join(candidates[:20]) or 'none'}", flush=True)
 
     model = vocab = ctx = None
