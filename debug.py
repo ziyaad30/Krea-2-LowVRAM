@@ -1,7 +1,8 @@
-"""Reusable Krea 2 VAE diagnostics.
+"""Reusable Krea 2 diagnostics and benchmarks.
 
-Press Run in PyCharm to select an image and run the VAE round-trip.
-Latents remain in RAM; only a valid reconstructed PNG and compact report are written.
+Press Run in PyCharm with no arguments for the real Q4_K/Q5_K tensor benchmark.
+Use --image to run the VAE round-trip, --gguf-only for metadata, or --dtype-only
+for synthetic FP16/FP32 GEMMs. Benchmark tensors and latents stay in RAM.
 """
 
 from __future__ import annotations
