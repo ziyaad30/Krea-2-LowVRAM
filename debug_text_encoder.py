@@ -10,6 +10,7 @@ from __future__ import annotations
 import ctypes
 import gc
 import os
+import subprocess
 import sys
 import time
 import traceback
@@ -269,6 +270,64 @@ def _probe_layer_output(binding, ctx, expected_tokens, expected_width, reference
         return False
 
 
+
+def _inspect_layer24_source_checkout():
+    """Inspect the source checkout used by the original layer-24 wheel build."""
+    root = Path(
+        r"C:\\Users\\User\\PycharmProjects\\TTS_Final\\llama-cpp-python-layer-test"
+    )
+    vendor = root / "vendor" / "llama.cpp"
+    if not root.is_dir():
+        print(f"[SOURCE_CHECKOUT] exists=False expected={root}", flush=True)
+        return
+
+    def git(*args):
+        try:
+            result = subprocess.run(
+                ["git", "-C", str(root), *args],
+                capture_output=True, text=True, timeout=8, check=False,
+            )
+            return result.stdout.strip() if result.returncode == 0 else "unavailable"
+        except Exception:
+            return "unavailable"
+
+    head = git("rev-parse", "--short", "HEAD")
+    status = git("status", "--short")
+    submodule = git("submodule", "status", "vendor/llama.cpp")
+    print(
+        f"[SOURCE_CHECKOUT] exists=True head={head} "
+        f"dirty={'yes' if status else 'no_or_unavailable'} "
+        f"submodule={submodule[:100] or 'unavailable'}",
+        flush=True,
+    )
+
+    hits = []
+    for base in (vendor / "src", vendor / "include", root / "llama_cpp"):
+        if not base.is_dir():
+            continue
+        for path in base.rglob("*"):
+            if path.suffix.lower() not in (".c", ".cc", ".cpp", ".h", ".hpp", ".py"):
+                continue
+            try:
+                with path.open("r", encoding="utf-8", errors="ignore") as stream:
+                    for line_no, line in enumerate(stream, 1):
+                        if "llama_get_layer_output" in line or "block-24 hidden states" in line:
+                            hits.append(f"{path.relative_to(root)}:{line_no}")
+                            if len(hits) >= 8:
+                                break
+            except OSError:
+                pass
+            if len(hits) >= 8:
+                break
+        if len(hits) >= 8:
+            break
+    print(
+        f"[SOURCE_HITS] count={len(hits)} "
+        f"locations={';'.join(hits) if hits else 'none'}",
+        flush=True,
+    )
+
+
 def run():
     print("[START] Qwen3-VL low-level GGUF encoder diagnostic", flush=True)
     print(f"[FILE] exists={MODEL_PATH.is_file()} name={MODEL_PATH.name}", flush=True)
@@ -280,6 +339,7 @@ def run():
     _describe_layer_api(binding)
     _print_native_build_location(binding)
     _print_native_build_metadata(binding)
+    _inspect_layer24_source_checkout()
     print(f"[API] layer_output_candidates={','.join(candidates[:20]) or 'none'}", flush=True)
 
     model = vocab = ctx = None
