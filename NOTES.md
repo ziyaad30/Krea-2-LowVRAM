@@ -286,3 +286,12 @@ that convention; it must be cross-checked against Krea's pipeline.
 - Updated the executable benchmark to use CUDA events over repeated batches of operations, with warm-up and five timing samples. It now also reports CUDA compute capability, VRAM size, and the TF32 matmul setting.
 - This second run checks that the result is not an artifact of Python wall-clock timing and synchronization overhead. It remains a synthetic GEMM benchmark, not a complete Krea generation benchmark.
 - Pending: rerun `debug.py` from PyCharm and compare the updated measurements.
+
+
+## Transformer compute dtype findings — GTX 1650
+
+- The synthetic projection benchmark was run twice with CUDA-event timing. FP32 won all 6 cases on the GTX 1650 (compute capability 7.5); FP16 was approximately 5.8–7.7 times slower in the CUDA-event run. TF32 matmul was disabled.
+- This is evidence for using FP32 as the initial activation/compute baseline on this GPU. It does not prove end-to-end Krea generation speed, and it does not change the GGUF's native Q4_K/Q5_K storage.
+- The next executable diagnostic in `debug.py` dequantizes one actual Q5_K attention projection and one actual Q4_K block projection, one at a time, then benchmarks FP32 and FP16 CUDA linear operations at 64 and 256 tokens. It reports dequantization time, host-memory delta, transfer time, GPU peak allocation, timing, and output error.
+- Run `debug.py` with no arguments in PyCharm for this real-tensor test. Use `--dtype-only` to repeat the synthetic test, `--gguf-only` for metadata inventory, or `--image path\to\image.png` for the VAE round-trip.
+- The real-tensor test is a projection microbenchmark, not a full transformer forward pass. It does not write intermediate tensors or load the full model.
