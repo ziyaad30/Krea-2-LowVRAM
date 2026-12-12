@@ -20,7 +20,7 @@
   <main class="main">
     <header class="topbar">
       <div class="crumb">KREA <span>/</span> STUDIO <span>/</span> TEXT TO IMAGE</div>
-      <div class="top-right"><span class="gpu-dot"></span> GTX 1650 <i></i> 4 GB VRAM</div>
+      <div class="top-right"><span class="gpu-dot"></span> GTX 1650 <i></i><span class="resource-readout"><small>SYSTEM RAM</small><b id="ram-usage">— / — GB</b></span><i></i><span class="resource-readout"><small>GPU MEMORY</small><b id="gpu-usage">— / 4 GB</b></span></div>
     </header>
     <section class="heading">
       <div><div class="eyebrow">CREATIVE WORKSPACE <span>—</span> 01</div><h1>Make something<br><em>remarkable.</em></h1></div>
@@ -106,6 +106,16 @@ $('generate').onclick=async()=>{
  catch(e){$('error-message').hidden=false;$('error-message').textContent=e.message;}
 };
 refresh();
+async function refreshResources(){
+ try{
+  const r=await fetch('/api/resources');if(!r.ok)return;const m=await r.json();
+  $('ram-usage').textContent=m.ram_used_gb+' / '+m.ram_total_gb+' GB';
+  $('gpu-usage').textContent=m.gpu_available?m.gpu_used_gb+' / '+m.gpu_total_gb+' GB':'UNAVAILABLE';
+  $('ram-usage').title=m.ram_percent+'% system RAM used';
+  $('gpu-usage').title=m.gpu_available?m.gpu_percent+'% memory · '+m.gpu_util_percent+'% GPU load':'NVIDIA telemetry unavailable';
+ }catch(e){}
+}
+refreshResources();setInterval(refreshResources,1000);
 </script>
 </body>
 </html>
