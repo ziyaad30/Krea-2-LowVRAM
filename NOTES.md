@@ -255,3 +255,26 @@ that convention; it must be cross-checked against Krea's pipeline.
   dtype; transformer compute precision must be chosen and tested separately.
 - These results are metadata inspection only. No transformer weights have
   been loaded and no transformer runtime/kernel path has been tested yet.
+
+
+## Transformer FP16 vs FP32 compute benchmark — 2026-12-12
+
+- Added a real PyTorch CUDA benchmark to the reusable root `debug.py`.
+  PyCharm Run with no arguments now runs the dtype benchmark. The previous
+  GGUF metadata inspection remains available with `--gguf-only`; VAE
+  schema and image round-trip modes remain available.
+- The benchmark compares FP16 and FP32 matrix multiplication on the user's
+  CUDA GPU using projection dimensions read from the actual GGUF:
+  attention 6144×6144, MLP up 6144×16384, and MLP down 16384×6144.
+  It tests 64- and 256-token input batches, warms up each case, reports
+  median timings, peak allocated VRAM, output finiteness, FP16-vs-FP32
+  numerical error, and per-case speed ratio.
+- It uses synthetic matrices with the model's real dimensions. It does not
+  load GGUF model weights and does not claim to predict complete generation
+  speed. This isolates the GPU's FP16/FP32 compute behavior before the
+  transformer implementation exists.
+- The VAE remains FP32 based on the successful GTX 1650 reconstruction.
+  This is not a requirement for transformer compute; transformer FP16 vs
+  FP32 is now an empirical benchmark question.
+- Pending: user-run PyCharm benchmark on the GTX 1650. No performance winner
+  is assumed until the measured output is returned.
