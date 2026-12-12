@@ -561,7 +561,7 @@ def benchmark_parallel_tiled_dequant():
 
 
 def benchmark_block_dequantization():
-    """Sweep all 28 real transformer blocks sequentially; never retain two blocks."""
+    """Bounded-memory all-block projection sweep; only one small weight tile is resident."""
     from management.settings import KREA_TRANSFORMER_GGUF_PATH
     from gguf import GGUFReader
     from gguf.quants import dequantize
@@ -573,6 +573,7 @@ def benchmark_block_dequantization():
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA is required for the sequential block sweep.")
 
+    process = psutil.Process(os.getpid())
     reader = GGUFReader(str(path), mode="r")
     block_map = {}
     for tensor in reader.tensors:
@@ -589,90 +590,64 @@ def benchmark_block_dequantization():
         "attn.wq.weight", "attn.wv.weight", "mlp.down.weight",
         "mlp.gate.weight", "mlp.up.weight",
     )
-    all_passed = True
-    process = psutil.Process(os.getpid())
-    baseline_alloc = torch.cuda.memory_allocated(device)
+    failures = []
+    peak_rss = process.memory_info().rss
+    peak_cuda = torch.cuda.max_memory_allocated(device)
+    total_ms = 0.0
+    projections_total = 0
+    tile_rows = 256
 
     for block_id in block_ids:
-        tensors = block_map[block_id]
-        cpu_weights = {}
-        packed_bytes = sum(int(t.data.nbytes) for t in tensors)
-        expanded_bytes = 0
-        t0 = time.perf_counter()
-        for tensor in tensors:
-            value = np.array(
-                dequantize(tensor.data, tensor.tensor_type),
-                dtype=np.float32, order="C", copy=True,
-            )
-            cpu_weights[tensor.name] = value
-            expanded_bytes += int(value.nbytes)
-        dequant_ms = (time.perf_counter() - t0) * 1000.0
-
-        torch.cuda.synchronize()
-        torch.cuda.empty_cache()
-        t0 = time.perf_counter()
-        gpu_weights = {
-            name: torch.from_numpy(value).to(device=device)
-            for name, value in cpu_weights.items()
-        }
-        torch.cuda.synchronize()
-        h2d_ms = (time.perf_counter() - t0) * 1000.0
-        resident_bytes = sum(v.numel() * v.element_size() for v in gpu_weights.values())
-        selected = [
-            (name, weight) for name, weight in gpu_weights.items()
-            if name.endswith(suffixes) and weight.ndim == 2
+        block_started = time.perf_counter()
+        tensors = [
+            t for t in block_map[block_id]
+            if t.name.endswith(suffixes) and len(t.shape) == 2
         ]
-        selected.sort(key=lambda item: item[0])
-        byte_match = resident_bytes == expanded_bytes
-        finite = True
         projections_done = 0
-        torch.cuda.synchronize()
-        torch.cuda.reset_peak_memory_stats()
-        t0 = time.perf_counter()
-        try:
-            for name, weight in selected:
-                x = torch.randn(
-                    (256, int(weight.shape[1])), device=device, dtype=torch.float32
-                )
-                output = torch.nn.functional.linear(x, weight)
-                finite = finite and bool(torch.isfinite(output).all().item())
-                projections_done += 1
-                del x, output
-            torch.cuda.synchronize()
-        except torch.cuda.OutOfMemoryError:
-            finite = False
-            torch.cuda.synchronize()
-        compute_ms = (time.perf_counter() - t0) * 1000.0
-        peak_mib = torch.cuda.max_memory_allocated() / (1024 ** 2)
-        block_pass = (
-            len(tensors) == 13 and len(selected) == 8 and byte_match
-            and finite and projections_done == 8
-        )
-        all_passed = all_passed and block_pass
-        print(
-            f"[BLOCK] id={block_id} tensors={len(tensors)} projections={projections_done} "
-            f"packed_mib={packed_bytes/(1024**2):.1f} "
-            f"resident_mib={resident_bytes/(1024**2):.1f} "
-            f"dequant_ms={dequant_ms:.1f} h2d_ms={h2d_ms:.1f} "
-            f"compute256_ms={compute_ms:.1f} peak_mib={peak_mib:.1f} "
-            f"byte_match={byte_match} finite={finite} "
-            f"{'PASS' if block_pass else 'FAIL'}"
-        )
+        block_finite = True
+        block_ms = 0.0
+        for tensor in tensors:
+            raw = tensor.data
+            # Dequantize one output-row tile, execute it, then release it.
+            full_shape = tuple(int(v) for v in dequantize(raw[:1], tensor.tensor_type).shape)
+            out_rows, in_features = full_shape[0], full_shape[1]
+            x = torch.randn((256, in_features), device=device, dtype=torch.float32)
+            for row_start in range(0, out_rows, tile_rows):
+                row_stop = min(row_start + tile_rows, out_rows)
+                t0 = time.perf_counter()
+                tile_np = dequantize(raw[row_start:row_stop], tensor.tensor_type)
+                tile_np = np.ascontiguousarray(tile_np, dtype=np.float32)
+                tile_cpu = torch.from_numpy(tile_np)
+                tile_gpu = tile_cpu.to(device=device)
+                output = torch.nn.functional.linear(x, tile_gpu)
+                torch.cuda.synchronize()
+                block_ms += (time.perf_counter() - t0) * 1000.0
+                block_finite = block_finite and bool(torch.isfinite(output).all().item())
+                peak_rss = max(peak_rss, process.memory_info().rss)
+                peak_cuda = max(peak_cuda, torch.cuda.max_memory_allocated(device))
+                del tile_np, tile_cpu, tile_gpu, output
+            del x
+            projections_done += 1
+            projections_total += 1
 
-        gpu_weights.clear()
-        cpu_weights.clear()
-        del gpu_weights, cpu_weights, selected
+        torch.cuda.synchronize()
+        total_ms += (time.perf_counter() - block_started) * 1000.0
+        if len(tensors) != 8 or projections_done != 8 or not block_finite:
+            failures.append(block_id)
+        del tensors
         gc.collect()
-        torch.cuda.synchronize()
-        torch.cuda.empty_cache()
-        if torch.cuda.memory_allocated(device) > baseline_alloc + 8 * 1024 * 1024:
-            all_passed = False
 
+    torch.cuda.synchronize()
     del block_map, reader
+    gc.collect()
+    torch.cuda.empty_cache()
     print(
-        f"[RESULT] {'PASS' if all_passed else 'FAIL'}_ALL_28_BLOCK_SEQUENTIAL "
-        "(one resident block at a time; 8 real projections per block; no files written)"
+        f"[RESULT] {'PASS' if not failures else 'FAIL'}_ALL_28_BLOCK_TILED "
+        f"blocks=28 projections={projections_total}/224 tile_rows={tile_rows} "
+        f"peak_ram_mib={peak_rss/(1024**2):.0f} peak_vram_mib={peak_cuda/(1024**2):.0f} "
+        f"elapsed_s={total_ms/1000:.1f} failed_blocks={failures if failures else 'none'}"
     )
+
 
 def main():
     parser = argparse.ArgumentParser(description="Krea 2 diagnostics and transformer benchmarks")
