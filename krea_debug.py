@@ -79,7 +79,7 @@ def generate_image(prompt: str, steps: int = 8, width: int = 256, height: int = 
         )
         if not bool(torch.isfinite(latents).all().item()):
             raise RuntimeError(f"Sampler produced non-finite latents at step {index + 1}")
-        report("sampling", f"Sampling step {index + 1} of {steps}", step=index + 1, total_steps=steps)
+        report("sampling", f"Sampling step {index + 1} of {steps}", step=index + 1, total_steps=steps, step_elapsed_s=round(time.perf_counter() - step_started, 2))
         del latent_array, velocity_array, velocity
         torch.cuda.empty_cache()
         gc.collect()
