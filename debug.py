@@ -228,8 +228,10 @@ def benchmark_transformer_dtypes():
         raise RuntimeError("This benchmark requires CUDA; no CPU fallback is reported as a GPU result.")
     device = torch.device("cuda")
     print("[START] Krea 2 transformer compute dtype benchmark")
+    props = torch.cuda.get_device_properties(0)
     print(f"[GPU] {torch.cuda.get_device_name(0)}")
-    print(f"[ENV] torch={torch.__version__} cuda={torch.version.cuda}")
+    print(f"[GPU] capability={props.major}.{props.minor} total_vram_mib={props.total_memory / (1024 ** 2):.0f}")
+    print(f"[ENV] torch={torch.__version__} cuda={torch.version.cuda} tf32_matmul={torch.backends.cuda.matmul.allow_tf32}")
     print("[NOTE] Synthetic GEMMs use real GGUF projection dimensions; GGUF weights are not loaded.")
     print("[NOTE] This isolates GPU compute dtype speed, not full-model generation speed.")
 
@@ -254,21 +256,28 @@ def benchmark_transformer_dtypes():
                 torch.cuda.synchronize()
                 torch.cuda.reset_peak_memory_stats()
                 try:
-                    _ = torch.matmul(x, weight)
+                    # CUDA events time batches of launches, reducing Python
+                    # synchronization overhead in these short matrix tests.
+                    for _warmup in range(5):
+                        output = torch.matmul(x, weight)
                     torch.cuda.synchronize()
                     timings = []
                     output = None
-                    for _iteration in range(4):
-                        started = time.perf_counter()
-                        output = torch.matmul(x, weight)
-                        torch.cuda.synchronize()
-                        timings.append((time.perf_counter() - started) * 1000.0)
-                    median_ms = float(np.median(timings[1:]))
+                    for _repeat in range(5):
+                        start_event = torch.cuda.Event(enable_timing=True)
+                        end_event = torch.cuda.Event(enable_timing=True)
+                        start_event.record()
+                        for _iteration in range(5):
+                            output = torch.matmul(x, weight)
+                        end_event.record()
+                        end_event.synchronize()
+                        timings.append(start_event.elapsed_time(end_event) / 5.0)
+                    median_ms = float(np.median(timings))
                     if not torch.isfinite(output).all().item():
                         raise RuntimeError(f"{dtype_name} produced non-finite output")
                     case_outputs[dtype_name] = output.float()
                     peak_mb = torch.cuda.max_memory_allocated() / (1024 ** 2)
-                    print(f"[TIMING] {dtype_name} median_ms={median_ms:.3f} peak_allocated_mib={peak_mb:.1f}")
+                    print(f"[TIMING] {dtype_name} median_ms={median_ms:.3f} peak_allocated_mib={peak_mb:.1f} samples_ms={[round(v, 3) for v in timings]}")
                     results.append({"case": label, "tokens": tokens, "dtype": dtype_name, "median_ms": median_ms})
                     del output
                 finally:
