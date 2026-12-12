@@ -59,6 +59,13 @@
         <div class="privacy-note"><span class="lock">⌑</span> Runs locally on your machine. Your prompt stays private.</div>
       </section>
       <section class="preview-column">
+        <div class="activity panel">
+          <div class="activity-head"><div><span class="section-index">05</span><h2>Live activity</h2></div><div class="time-metrics"><span>ELAPSED <b id="elapsed">00:00</b></span><span>ETA <b id="eta">—</b></span></div></div>
+          <div class="activity-status"><span id="activity-dot" class="activity-dot"></span><span id="activity-message">Engine standing by</span><span id="step-count">—</span></div>
+          <div class="progress-track"><div id="progress-bar"></div></div>
+          <div class="activity-bottom"><span id="activity-stage">READY</span><span>QWEN 3 VL <i>→</i> KREA DIT <i>→</i> QWEN VAE</span></div>
+          <div id="error-message" class="error-message" hidden></div>
+        </div>
         <div class="preview panel">
           <div class="preview-top"><div><span class="section-index">04</span><h2>Canvas</h2></div><span id="canvas-status" class="canvas-status">AWAITING INPUT</span></div>
           <div id="canvas" class="canvas">
@@ -67,13 +74,6 @@
             <div id="canvas-overlay" class="canvas-overlay" hidden><div class="loader-ring"></div><div id="overlay-title">GENERATING</div><span id="overlay-subtitle">Preparing model…</span></div>
           </div>
           <div class="canvas-foot"><span id="image-dimensions">256 × 256 PX</span><a id="open-image" href="#" target="_blank" hidden>OPEN FULL SIZE ↗</a></div>
-        </div>
-        <div class="activity panel">
-          <div class="activity-head"><div><span class="section-index">05</span><h2>Live activity</h2></div><div class="time-metrics"><span>ELAPSED <b id="elapsed">00:00</b></span><span>ETA <b id="eta">—</b></span></div></div>
-          <div class="activity-status"><span id="activity-dot" class="activity-dot"></span><span id="activity-message">Engine standing by</span><span id="step-count">—</span></div>
-          <div class="progress-track"><div id="progress-bar"></div></div>
-          <div class="activity-bottom"><span id="activity-stage">READY</span><span>QWEN 3 VL <i>→</i> KREA DIT <i>→</i> QWEN VAE</span></div>
-          <div id="error-message" class="error-message" hidden></div>
         </div>
       </section>
     </section>
