@@ -120,7 +120,7 @@ async function refresh(){
  const r=await fetch('/api/status');const s=await r.json();
  setBusy(s.running);
  if(s.stage==='cancelling')$('cancel-generation').disabled=true;
- $('activity-message').textContent=s.message||'Engine standing by';
+ $('activity-message').textContent=s.stage==='denoising'?'Denoising':(s.message||'Engine standing by');
  $('activity-stage').textContent=s.stage==='denoising'?'DENOISING':(s.stage||'ready').replaceAll('_',' ').toUpperCase();
  if(s.total_blocks){
   const done=s.denoising_completed||0;
