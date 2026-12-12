@@ -43,9 +43,6 @@ def main():
     latent_w, latent_h = width // 8, height // 8
     if latent_w % 2 or latent_h % 2:
         raise ValueError("Dimensions must produce even VAE latent dimensions")
-    if not torch.cuda.is_available():
-        raise RuntimeError("Krea T2I generation requires CUDA")
-
     print(f"[CONFIG] size={width}x{height} steps={steps} cfg=0 mu=1.15 seed=42", flush=True)
     started = time.perf_counter()
     qwen_taps = encode_conditioning_isolated(prompt)
@@ -53,6 +50,8 @@ def main():
     import torch
     from engine.krea2_scheduler import build_turbo_schedule, flow_euler_step
     from debug import benchmark_shared_projection_execution, benchmark_dit_stack
+    if not torch.cuda.is_available():
+        raise RuntimeError("Krea T2I generation requires CUDA")
 
     print(f"[PIPELINE] qwen_taps={qwen_taps.shape} llama_cpp_unloaded=True", flush=True)
     caption = benchmark_shared_projection_execution(qwen_taps)
