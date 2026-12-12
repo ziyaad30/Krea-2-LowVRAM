@@ -591,7 +591,7 @@ def run():
                 [callback_state["captured"][name] for name in _KREA_TENSOR_NAMES],
                 axis=1,
             )
-            conditioned = stacked[prefix_tokens:]
+            conditioned = np.ascontiguousarray(stacked[prefix_tokens:])
             conditioning_finite = bool(np.isfinite(conditioned).all())
             print(
                 f"[KREA_CONDITIONING] raw={stacked.shape} "
@@ -603,10 +603,7 @@ def run():
                 f"[RESULT] {'PASS' if conditioning_finite and conditioned.shape[1:] == (12, 2560) else 'FAIL'}_KREA_PROMPT_CONDITIONING",
                 flush=True,
             )
-            if conditioning_finite and conditioned.shape[1:] == (12, 2560):
-                from debug import benchmark_shared_projection_execution
-                benchmark_shared_projection_execution(conditioned)
-            del stacked, conditioned
+            del stacked
         elapsed = time.perf_counter() - started
 
         print(
@@ -625,6 +622,28 @@ def run():
         del result, embeddings
         if not finite:
             raise RuntimeError("Final token embeddings contain NaN or Inf")
+
+        # Release llama.cpp's CUDA context and model before loading Krea weights.
+        if ctx is not None:
+            free_ctx = getattr(llama_cpp, "llama_free", None)
+            if free_ctx is not None:
+                free_ctx(ctx)
+            ctx = None
+        if model is not None:
+            free_model = getattr(llama_cpp, "llama_model_free", None)
+            if free_model is not None:
+                free_model(model)
+            model = None
+        vocab = None
+        gc.collect()
+        print("[LLAMA_RELEASE] context_freed=True model_freed=True gc=done", flush=True)
+
+        if capture_ok and conditioning_finite and conditioned.shape[1:] == (12, 2560):
+            from debug import benchmark_shared_projection_execution
+            benchmark_shared_projection_execution(conditioned)
+            del conditioned
+        elif capture_ok:
+            raise RuntimeError("Real Qwen conditioning invalid; Krea fusion was not started")
 
     finally:
         if ctx is not None:
