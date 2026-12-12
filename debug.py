@@ -849,7 +849,7 @@ def benchmark_shared_projection_execution(conditioning_input=None):
     return caption_result
 
 
-def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_value=0.5, trim_block=7, progress=None, cancel_check=None):
+def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_value=0.5, trim_block=7, progress=None, cancel_check=None, lora_state=None, lora_scale=1.0):
     """Run all 28 Krea blocks with real Qwen text and a supplied T2I noise latent."""
     from management.settings import KREA_TRANSFORMER_GGUF_PATH
     from gguf import GGUFReader
@@ -869,6 +869,10 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
 
     print("[START] Krea real 28-block transformer stack (FP32; sequential block residency)")
     print(f"[MEMORY] trim_block_interval={trim_block}")
+    if lora_state is not None:
+        print(f"[LORA] enabled=True strength={float(lora_scale):g} adapter_targets=256", flush=True)
+    else:
+        print("[LORA] enabled=False", flush=True)
     reader = GGUFReader(str(path), mode="r")
     block_map = {}
     for tensor in reader.tensors:
@@ -1089,8 +1093,42 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
                 load_ms = (time.perf_counter() - load_started) * 1000.0
                 total_load_ms += load_ms
 
+                adapter_weights = {}
+                if lora_state is not None:
+                    for module in (
+                        "attn.gate", "attn.wk", "attn.wo", "attn.wq",
+                        "attn.wv", "mlp.down", "mlp.gate", "mlp.up",
+                    ):
+                        target = f"diffusion_model.blocks.{block_id}.{module}"
+                        a_key, b_key = target + ".lora_A.weight", target + ".lora_B.weight"
+                        if a_key not in lora_state or b_key not in lora_state:
+                            raise RuntimeError(f"Mystic LoRA is missing adapter pair for {target}")
+                        a_cpu, b_cpu = lora_state[a_key], lora_state[b_key]
+                        base_weight = weights[module + ".weight"]
+                        if (
+                            a_cpu.ndim != 2 or b_cpu.ndim != 2
+                            or a_cpu.shape[0] != b_cpu.shape[1]
+                            or a_cpu.shape[1] != base_weight.shape[1]
+                            or b_cpu.shape[0] != base_weight.shape[0]
+                        ):
+                            raise RuntimeError(
+                                f"Mystic LoRA dimensions mismatch for {target}: "
+                                f"A={tuple(a_cpu.shape)} B={tuple(b_cpu.shape)} "
+                                f"base={tuple(base_weight.shape)}"
+                            )
+                        adapter_weights[module + ".weight"] = (
+                            a_cpu.to(device=device, dtype=torch.float32),
+                            b_cpu.to(device=device, dtype=torch.float32),
+                        )
+
                 def linear(value, name):
-                    return torch.nn.functional.linear(value, weights[name])
+                    result = torch.nn.functional.linear(value, weights[name])
+                    adapter = adapter_weights.get(name)
+                    if adapter is not None:
+                        low_rank = torch.nn.functional.linear(value, adapter[0])
+                        update = torch.nn.functional.linear(low_rank, adapter[1])
+                        result = result + update * float(lora_scale)
+                    return result
 
                 def rms(value, scale):
                     value32 = value.float()
@@ -1142,7 +1180,7 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
                     f"ram_mib={psutil.Process(os.getpid()).memory_info().rss/(1024**2):.0f}",
                     flush=True,
                 )
-                del weights, mod, prescale, preshift, pregate, postscale, postshift, postgate
+                del weights, adapter_weights, mod, prescale, preshift, pregate, postscale, postshift, postgate
                 del h, q, k, v, q_pair, k_pair, q_rot, k_rot, attn, hidden
                 torch.cuda.empty_cache()
                 gc.collect()
