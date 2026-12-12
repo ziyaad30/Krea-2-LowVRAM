@@ -83,19 +83,22 @@ def start_generation():
         steps = int(data.get("steps", 8))
         width = int(data.get("width", 256))
         height = int(data.get("height", 256))
+        trim_block = int(data.get("trim_block", 7))
     except (TypeError, ValueError):
-        return jsonify({"error": "Steps, width and height must be whole numbers."}), 400
+        return jsonify({"error": "Steps, dimensions and trim block must be whole numbers."}), 400
     if not prompt:
         return jsonify({"error": "Enter a prompt first."}), 400
     if steps <= 0:
         return jsonify({"error": "Steps must be greater than zero."}), 400
+    if trim_block <= 0:
+        return jsonify({"error": "Trim block interval must be greater than zero."}), 400
     if width <= 0 or height <= 0 or width % 16 or height % 16:
         return jsonify({"error": "Width and height must be positive multiples of 16."}), 400
     if (width // 8) % 2 or (height // 8) % 2:
         return jsonify({"error": "Dimensions must produce even VAE latent dimensions."}), 400
     if _state["running"]:
         return jsonify({"error": "A generation is already running."}), 409
-    config = {"prompt": prompt, "steps": steps, "width": width, "height": height}
+    config = {"prompt": prompt, "steps": steps, "width": width, "height": height, "trim_block": trim_block}
     thread = threading.Thread(target=generation_worker, args=(config,), daemon=True)
     thread.start()
     return jsonify({"accepted": True})
