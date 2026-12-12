@@ -651,13 +651,23 @@ def benchmark_block_dequantization():
             projections_total += 1
 
         torch.cuda.synchronize()
-        total_ms += (time.perf_counter() - block_started) * 1000.0
+        block_elapsed = (time.perf_counter() - block_started) * 1000.0
+        total_ms += block_elapsed
         if len(tensors) != 8 or projections_done != 8 or not block_finite:
             failures.append(block_id)
         del tensors
         gc.collect()
 
         completed = block_id + 1
+        bar_width = 20
+        filled = int(bar_width * completed / len(block_ids))
+        progress_bar = "#" * filled + "-" * (bar_width - filled)
+        print(
+            f"[PROGRESS] [{progress_bar}] {completed:02d}/{len(block_ids)} "
+            f"{100*completed/len(block_ids):.0f}% block_ms={block_elapsed:.0f} "
+            f"ram_mib={process.memory_info().rss/(1024**2):.0f}",
+            flush=True,
+        )
         if completed % trim_interval_blocks == 0 or completed == len(block_ids):
             if not empty_working_set(process_handle):
                 raise ctypes.WinError(ctypes.get_last_error())
