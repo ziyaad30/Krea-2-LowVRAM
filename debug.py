@@ -622,16 +622,18 @@ def benchmark_block_dequantization():
             finite = True
             projections_done = 0
             try:
-                # Reuse one hidden-state tensor across the eight actual block matrices.
-                hidden = torch.randn((token_count, 6144), device=device, dtype=torch.float32)
+                # Benchmark each real projection with its exact GGUF-dequantized
+                # input width; Qwen Image matrices are not all 6144-wide.
                 for name, weight in selected:
-                    x = hidden if weight.shape[1] == 6144 else hidden[:, :weight.shape[1]]
+                    x = torch.randn(
+                        (token_count, int(weight.shape[1])),
+                        device=device, dtype=torch.float32,
+                    )
                     output = torch.nn.functional.linear(x, weight)
                     torch.cuda.synchronize()
                     finite = finite and bool(torch.isfinite(output).all().item())
                     projections_done += 1
-                    del output
-                del hidden
+                    del x, output
                 torch.cuda.synchronize()
             except torch.cuda.OutOfMemoryError:
                 finite = False
