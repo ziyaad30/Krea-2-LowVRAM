@@ -893,14 +893,19 @@ def benchmark_shared_projection_execution(conditioning_input=None, lora_state=No
     return caption_result
 
 
+_KREA_DIT_READER_CACHE = {}
+
+
+def release_krea_dit_reader():
+    """Release the memory-mapped transformer file after a generation."""
+    _KREA_DIT_READER_CACHE.clear()
+
+
 def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_value=0.5, trim_block=7, progress=None, cancel_check=None, lora_state=None, lora_scale=1.0):
     """Run all 28 Krea blocks with real Qwen text and a supplied T2I noise latent."""
     from management.settings import KREA_TRANSFORMER_GGUF_PATH
     from gguf import GGUFReader
     from gguf.quants import dequantize
-    import gc
-    import ctypes
-    from ctypes import wintypes
 
     if isinstance(trim_block, bool) or int(trim_block) <= 0:
         raise ValueError("trim_block must be a positive integer")
@@ -911,18 +916,24 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
     if not path.is_file():
         raise FileNotFoundError(f"Krea transformer GGUF not found: {path}")
 
-    print("[START] Krea real 28-block transformer stack (FP32; sequential block residency)")
-    print(f"[MEMORY] trim_block_interval={trim_block}")
+    print("[START] Krea real 28-block transformer stack (FP32 activations; tiled GGUF projections)")
     if lora_state is not None:
         print(f"[LORA] enabled=True strength={float(lora_scale):g} dit_adapter_targets=224", flush=True)
     else:
         print("[LORA] enabled=False", flush=True)
-    reader = GGUFReader(str(path), mode="r")
-    block_map = {}
-    for tensor in reader.tensors:
-        match = re.match(r"^blocks\.(\d+)\.(.+)$", tensor.name)
-        if match:
-            block_map.setdefault(int(match.group(1)), {})[match.group(2)] = tensor
+    cache_key = str(path.resolve())
+    cached = _KREA_DIT_READER_CACHE.get(cache_key)
+    if cached is None:
+        reader = GGUFReader(str(path), mode="r")
+        block_map = {}
+        for tensor in reader.tensors:
+            match = re.match(r"^blocks\.(\d+)\.(.+)$", tensor.name)
+            if match:
+                block_map.setdefault(int(match.group(1)), {})[match.group(2)] = tensor
+        _KREA_DIT_READER_CACHE.clear()
+        _KREA_DIT_READER_CACHE[cache_key] = (reader, block_map)
+    else:
+        reader, block_map = cached
     block_ids = sorted(block_map)
     if block_ids != list(range(28)):
         raise RuntimeError(f"Expected blocks 0..27; found {block_ids}")
@@ -935,8 +946,6 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
         "mlp.gate.weight", "mlp.up.weight", "mlp.down.weight",
     }
     device = torch.device("cuda")
-    torch.cuda.empty_cache()
-    gc.collect()
     torch.cuda.reset_peak_memory_stats(device)
 
     # Real caption tokens precede the T2I noise latent patch grid. The compact
@@ -1310,7 +1319,7 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
             f"peak_ram_mib={peak_ram/(1024**2):.0f} finite={finite} failures={len(failures)}"
         )
     finally:
-        del x, tvec, cos, sin, block_map, reader, shared, first_weight, first_bias, last_weight, last_bias, last_norm, last_mod, patch_input, image_tokens, text_tokens, timestep_embedding, image_hidden, image_patches, predicted_latents
+        del x, tvec, cos, sin, shared, first_weight, first_bias, last_weight, last_bias, last_norm, last_mod, patch_input, image_tokens, text_tokens, timestep_embedding, image_hidden, image_patches, predicted_latents
         # Do not flush the CUDA allocator or run cyclic GC here: this function
         # runs once per denoising step. The caller clears CUDA cache once before VAE.
     if predicted_latents_result is None:
