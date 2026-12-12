@@ -849,7 +849,7 @@ def benchmark_shared_projection_execution(conditioning_input=None):
     return caption_result
 
 
-def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_value=0.5):
+def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_value=0.5, trim_block=7):
     """Run all 28 Krea blocks with real Qwen text and a supplied T2I noise latent."""
     from management.settings import KREA_TRANSFORMER_GGUF_PATH
     from gguf import GGUFReader
@@ -858,6 +858,9 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
     import ctypes
     from ctypes import wintypes
 
+    if isinstance(trim_block, bool) or int(trim_block) <= 0:
+        raise ValueError("trim_block must be a positive integer")
+    trim_block = int(trim_block)
     if not torch.cuda.is_available():
         raise RuntimeError("Krea DiT stack execution requires CUDA.")
     path = Path(KREA_TRANSFORMER_GGUF_PATH)
@@ -865,6 +868,7 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
         raise FileNotFoundError(f"Krea transformer GGUF not found: {path}")
 
     print("[START] Krea real 28-block transformer stack (FP32; sequential block residency)")
+    print(f"[MEMORY] trim_block_interval={trim_block}")
     reader = GGUFReader(str(path), mode="r")
     block_map = {}
     for tensor in reader.tensors:
@@ -1136,7 +1140,7 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
                 del h, q, k, v, q_pair, k_pair, q_rot, k_rot, attn, hidden
                 torch.cuda.empty_cache()
                 gc.collect()
-                if (block_id + 1) % 7 == 0 or block_id == 27:
+                if (block_id + 1) % trim_block == 0 or block_id == 27:
                     if not trim(handle):
                         raise ctypes.WinError(ctypes.get_last_error())
 
