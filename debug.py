@@ -917,6 +917,8 @@ def benchmark_dit_stack():
     kernel32.GetCurrentProcess.restype = wintypes.HANDLE
     handle = kernel32.GetCurrentProcess()
 
+    image_hidden = None
+    image_patches = None
     failures = []
     total_load_ms = 0.0
     total_forward_ms = 0.0
@@ -1001,7 +1003,7 @@ def benchmark_dit_stack():
                 del h, q, k, v, q_pair, k_pair, q_rot, k_rot, attn, hidden
                 torch.cuda.empty_cache()
                 gc.collect()
-                if (block_id + 1) % 10 == 0 or block_id == 27:
+                if (block_id + 1) % 7 == 0 or block_id == 27:
                     if not trim(handle):
                         raise ctypes.WinError(ctypes.get_last_error())
 
@@ -1015,7 +1017,7 @@ def benchmark_dit_stack():
         final_normed = image_hidden.float() * torch.rsqrt(
             image_hidden.float().square().mean(dim=-1, keepdim=True) + 1.0e-5
         )
-        final_normed = (1.0 + final_scale[:, None, :]) * (final_normed * (last_norm.float() + 1.0)) + final_shift[:, None, :]
+        final_normed = (1.0 + final_scale.view(1, 1, -1)) * (final_normed * (last_norm.float() + 1.0)) + final_shift.view(1, 1, -1)
         image_patches = torch.nn.functional.linear(final_normed, last_weight, last_bias)
         finite = bool(torch.isfinite(image_patches).all().item())
         peak_vram = torch.cuda.max_memory_allocated(device) / (1024 ** 2)
