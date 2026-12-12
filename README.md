@@ -24,7 +24,7 @@ Install the packages in `requirements.txt` into the existing CUDA-enabled Python
 
 ### 1280×720 — 8-step generation result
 
-![Krea 2 generation result](outputs/krea_t2i_1797069305_1280x720_8steps.png)
+![Krea 2 generation result](images/krea_t2i_1797069305_1280x720_8steps.png)
 
 **Elapsed:** 13:44
 **Resolution:** 1280×720
