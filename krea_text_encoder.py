@@ -482,7 +482,7 @@ def _inspect_layer24_source_checkout():
     )
 
 
-def _encode_conditioning():
+def _encode_conditioning(prompt=None):
     global llama_cpp
     import llama_cpp
     print("[START] Qwen3-VL low-level GGUF encoder diagnostic", flush=True)
@@ -538,7 +538,7 @@ def _encode_conditioning():
             "<|im_start|>user\\n"
         )
         formatted_prompt = (
-            system_prefix + TEST_PROMPT + "<|im_end|>\\n"
+            system_prefix + (prompt or TEST_PROMPT) + "<|im_end|>\\n"
             "<|im_start|>assistant\\n"
         )
         prompt_bytes = formatted_prompt.encode("utf-8")
@@ -661,10 +661,10 @@ def _encode_conditioning():
         gc.collect()
 
 
-def _encoder_process_entry(connection):
+def _encoder_process_entry(connection, prompt):
     """Child-process entry: llama_cpp exists only in this disposable process."""
     try:
-        conditioning = _encode_conditioning()
+        conditioning = _encode_conditioning(prompt)
         connection.send(("ok", conditioning))
     except Exception as exc:
         connection.send(("error", f"{type(exc).__name__}: {exc}"))
@@ -675,11 +675,11 @@ def _encoder_process_entry(connection):
         connection.close()
 
 
-def encode_conditioning_isolated():
+def encode_conditioning_isolated(prompt=None):
     """Run Qwen in a spawned process and return taps after llama.cpp is unloaded."""
     context = mp.get_context("spawn")
     parent, child = context.Pipe(duplex=False)
-    process = context.Process(target=_encoder_process_entry, args=(child,), name="KreaQwenEncoder")
+    process = context.Process(target=_encoder_process_entry, args=(child, prompt), name="KreaQwenEncoder")
     process.start()
     child.close()
     try:
