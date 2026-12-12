@@ -61,6 +61,63 @@ def _copy_embedding(pointer, width):
         ) from exc
 
 
+
+
+def _probe_layer_output(binding, ctx, expected_tokens, expected_width, reference):
+    """Probe the custom llama_get_layer_output ABI used by the user's H3 code."""
+    fn = getattr(binding, "llama_get_layer_output", None)
+    if fn is None:
+        fn = getattr(llama_cpp, "llama_get_layer_output", None)
+    if fn is None:
+        print("[LAYER_OUTPUT] available=False", flush=True)
+        return False
+
+    token_count = ctypes.c_int32(0)
+    embedding_width = ctypes.c_int32(0)
+    try:
+        pointer = fn(
+            ctx,
+            ctypes.byref(token_count),
+            ctypes.byref(embedding_width),
+        )
+        count = int(token_count.value)
+        width = int(embedding_width.value)
+        if not pointer or count <= 0 or width <= 0:
+            print(
+                f"[LAYER_OUTPUT] available=True valid=False "
+                f"tokens={count} width={width}",
+                flush=True,
+            )
+            return False
+
+        raw = ctypes.cast(
+            pointer,
+            ctypes.POINTER(ctypes.c_float * (count * width)),
+        ).contents
+        array = np.ctypeslib.as_array(raw).copy().reshape(count, width)
+        finite = bool(np.isfinite(array).all())
+        shape_match = count == expected_tokens and width == expected_width
+        max_diff = (
+            float(np.max(np.abs(array - reference)))
+            if shape_match else float("nan")
+        )
+        print(
+            f"[LAYER_OUTPUT] available=True tokens={count} width={width} "
+            f"shape_match={shape_match} finite={finite} "
+            f"max_diff_vs_ith={max_diff:.6g} "
+            f"layer_index_argument=False",
+            flush=True,
+        )
+        return bool(shape_match and finite)
+    except Exception as exc:
+        print(
+            f"[LAYER_OUTPUT] available=True call_ok=False "
+            f"error={type(exc).__name__}:{str(exc)[:120]}",
+            flush=True,
+        )
+        return False
+
+
 def run():
     print("[START] Qwen3-VL low-level GGUF encoder diagnostic", flush=True)
     print(f"[FILE] exists={MODEL_PATH.is_file()} name={MODEL_PATH.name}", flush=True)
@@ -127,6 +184,9 @@ def run():
 
         result = np.stack(embeddings).astype(np.float32, copy=False)
         finite = bool(np.isfinite(result).all())
+        layer_output_ok = _probe_layer_output(
+            binding, ctx, n_tokens, n_embd, result
+        )
         elapsed = time.perf_counter() - started
 
         print(
@@ -138,7 +198,8 @@ def run():
         print(
             f"[RESULT] {'PASS' if finite else 'FAIL'}_FINAL_TOKEN_EMBEDDINGS "
             f"decode=llama_decode vocab={n_vocab} elapsed_s={elapsed:.1f} "
-            f"layer_tap_api_candidates={len(candidates)}",
+            f"layer_tap_api_candidates={len(candidates)} "
+            f"custom_layer_output={'PASS' if layer_output_ok else 'NO_MATCH'}",
             flush=True,
         )
         del result, embeddings
