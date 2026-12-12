@@ -18,3 +18,6 @@ MYSTIC_LORA_PATH = Path(
     r"C:\Users\User\PycharmProjects\pythonProject\models\loras\Mystic.safetensors"
 )
 MYSTIC_LORA_STRENGTH = 1.0
+
+# llama.cpp GPU layer offload for the Qwen3-VL text encoder.
+QWEN_TEXT_ENCODER_N_GPU_LAYERS = 35
