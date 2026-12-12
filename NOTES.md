@@ -665,3 +665,33 @@ that convention; it must be cross-checked against Krea's pipeline.
 - The mandatory maximum-resolution sweep remains outstanding: progressively test complete T2I generations and record peak VRAM, peak system RAM, runtime, largest reliable dimensions, and first failing dimensions on the GTX 1650 4 GB / 16 GB RAM system.
 
 - Seed control: -1 selects a newly generated random 32-bit seed for each generation; any integer from 0 upward is used exactly for reproducible generation. Values below -1 are rejected by the API and constrained in the UI. Seed is saved/restored through browser localStorage.
+
+
+## Optional Mystic Krea 2 LoRA integration — 2026-12-12
+
+- The Mystic checkpoint was audited against the local Krea 2 Turbo GGUF:
+  512 BF16 tensors, 256 complete A/B pairs, all 28 blocks, eight projection
+  types per block, 256/256 exact target mappings, and no shape mismatches.
+  A representative real `attn.wk` projection accepted the finite LoRA
+  delta with matching [1536, 6144] dimensions.
+- The checkpoint is configured at
+  `C:\\Users\\User\\PycharmProjects\\pythonProject\\models\\loras\\Mystic.safetensors`
+  with hardcoded strength 1.0 in `management/settings.py`.
+- Studio has an unchecked Mystic LoRA checkbox. Its state is persisted in
+  browser localStorage and sent with the generation request.
+- When unchecked, the checkpoint is not opened or loaded. When enabled,
+  the 218 MiB BF16 checkpoint is loaded into CPU RAM once per generation;
+  each block's eight A/B pairs are moved to CUDA with that block and applied
+  as low-rank projection updates. Adapter tensors are released with the
+  block, preserving sequential block residency. The CPU checkpoint state
+  is released after denoising and before VAE decode.
+- The existing base FP32 GGUF path and the disabled-LoRA path remain
+  unchanged. The prior full Krea diagnostic implementation was restored
+  in `debug.py`; the standalone architecture audit is now
+  `debug_lora.py`.
+- **Pending user runtime test:** first run one small render with the checkbox
+  off to confirm the unchanged baseline, then enable Mystic and run the same
+  prompt/seed/steps/resolution. Compare image output and memory/runtime.
+  The integration is source-checked only; no LoRA-enabled image has yet been
+  generated on the GTX 1650.
+- The mandatory progressive maximum-resolution T2I sweep remains outstanding.
