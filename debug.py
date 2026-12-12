@@ -397,6 +397,106 @@ def benchmark_real_gguf_tensors():
     print(f"[SUMMARY] fp16_faster_cases={fp16_faster}/{len(all_results)}")
     print("[RESULT] PASS_REAL_GGUF_TENSOR_BENCH (two actual quantized tensors; one-at-a-time dequantization; no files written)")
 
+
+def benchmark_tiled_gguf_execution():
+    """Compare full dequantization with row-tiled dequantize-and-linear on real GGUF tensors."""
+    if not torch.cuda.is_available():
+        raise RuntimeError("This benchmark requires CUDA.")
+    from management.settings import KREA_TRANSFORMER_GGUF_PATH
+    from gguf import GGUFReader
+    from gguf.quants import dequantize
+
+    path = Path(KREA_TRANSFORMER_GGUF_PATH)
+    if not path.is_file():
+        raise FileNotFoundError(f"Krea transformer GGUF not found: {path}")
+    reader = GGUFReader(str(path), mode="r")
+    tensors = [
+        next((t for t in reader.tensors if t.name == "blocks.0.attn.wo.weight" and t.tensor_type.name == "Q5_K"), None),
+        next((t for t in reader.tensors if t.name.startswith("blocks.") and t.tensor_type.name == "Q4_K" and len(t.shape) == 2 and min(int(v) for v in t.shape) >= 1024), None),
+    ]
+    if any(t is None for t in tensors):
+        raise RuntimeError("Could not locate representative Q5_K and Q4_K projection tensors.")
+
+    device = torch.device("cuda")
+    process = psutil.Process(os.getpid())
+    print("[START] Krea tiled GGUF execution benchmark")
+    print(f"[GPU] {torch.cuda.get_device_name(0)} vram_mib={torch.cuda.get_device_properties(0).total_memory / (1024 ** 2):.0f}")
+    print("[NOTE] Real quantized rows are dequantized in tiles; compare against full FP32 reference.")
+    all_passed = True
+
+    for tensor in tensors:
+        raw = tensor.data
+        if raw.ndim != 2:
+            raise RuntimeError(f"Expected row-packed 2D GGUF data for {tensor.name}; got {raw.shape}")
+        print(f"[TENSOR] {tensor.name} {tensor.tensor_type.name} packed_shape={raw.shape}")
+        tokens = 64
+        # Square projections in this checkpoint: packed rows map directly to output rows.
+        x_cpu = torch.randn((tokens, 6144), dtype=torch.float32)
+        x_gpu = x_cpu.to(device)
+        rss_start = process.memory_info().rss / (1024 ** 2)
+
+        started = time.perf_counter()
+        full_weight_np = dequantize(raw, tensor.tensor_type)
+        full_weight = torch.from_numpy(np.ascontiguousarray(full_weight_np, dtype=np.float32))
+        dequant_ms = (time.perf_counter() - started) * 1000.0
+        torch.cuda.empty_cache()
+        torch.cuda.reset_peak_memory_stats()
+        started = time.perf_counter()
+        full_gpu = full_weight.to(device)
+        torch.cuda.synchronize()
+        transfer_ms = (time.perf_counter() - started) * 1000.0
+        started = time.perf_counter()
+        reference = torch.nn.functional.linear(x_gpu, full_gpu).cpu()
+        torch.cuda.synchronize()
+        full_gemm_ms = (time.perf_counter() - started) * 1000.0
+        full_peak = torch.cuda.max_memory_allocated() / (1024 ** 2)
+        print(f"[FULL] dequant_ms={dequant_ms:.1f} transfer_ms={transfer_ms:.1f} gemm_ms={full_gemm_ms:.1f} gpu_peak_mib={full_peak:.1f} expanded_mib={full_weight.numel() * 4 / (1024 ** 2):.1f}")
+
+        del full_gpu, full_weight, full_weight_np
+        torch.cuda.empty_cache()
+
+        for tile_rows in (64, 128, 256, 512):
+            torch.cuda.reset_peak_memory_stats()
+            tile_outputs = []
+            tile_dequant_ms = tile_transfer_ms = tile_gemm_ms = 0.0
+            rss_peak = process.memory_info().rss / (1024 ** 2)
+            started_total = time.perf_counter()
+            for start in range(0, raw.shape[0], tile_rows):
+                stop = min(start + tile_rows, raw.shape[0])
+                t0 = time.perf_counter()
+                tile_np = dequantize(raw[start:stop], tensor.tensor_type)
+                tile = torch.from_numpy(np.ascontiguousarray(tile_np, dtype=np.float32))
+                tile_dequant_ms += (time.perf_counter() - t0) * 1000.0
+                rss_peak = max(rss_peak, process.memory_info().rss / (1024 ** 2))
+
+                t0 = time.perf_counter()
+                tile_gpu = tile.to(device)
+                torch.cuda.synchronize()
+                tile_transfer_ms += (time.perf_counter() - t0) * 1000.0
+
+                t0 = time.perf_counter()
+                part = torch.nn.functional.linear(x_gpu, tile_gpu)
+                torch.cuda.synchronize()
+                tile_gemm_ms += (time.perf_counter() - t0) * 1000.0
+                tile_outputs.append(part.cpu())
+                del tile_np, tile, tile_gpu, part
+            total_ms = (time.perf_counter() - started_total) * 1000.0
+            tiled = torch.cat(tile_outputs, dim=1)
+            max_error = float((tiled - reference).abs().max().item())
+            mean_error = float((tiled - reference).abs().mean().item())
+            peak_gpu = torch.cuda.max_memory_allocated() / (1024 ** 2)
+            passed = torch.allclose(tiled, reference, rtol=1e-4, atol=1e-4)
+            all_passed = all_passed and passed
+            print(f"[TILE] rows={tile_rows} total_ms={total_ms:.1f} dequant_ms={tile_dequant_ms:.1f} transfer_ms={tile_transfer_ms:.1f} gemm_ms={tile_gemm_ms:.1f} gpu_peak_mib={peak_gpu:.1f} host_peak_delta_mib={rss_peak-rss_start:.1f} max_err={max_error:.6g} {'PASS' if passed else 'FAIL'}")
+            del tile_outputs, tiled
+            torch.cuda.empty_cache()
+
+        del reference, x_cpu, x_gpu
+        torch.cuda.empty_cache()
+
+    del reader
+    print(f"[RESULT] {'PASS' if all_passed else 'FAIL'}_TILED_GGUF_EXECUTION (real Q4_K/Q5_K tensors; no files written)")
+
 def main():
     parser = argparse.ArgumentParser(description="Krea 2 diagnostics and transformer benchmarks")
     parser.add_argument("--image", type=Path, help="Input image; opens a picker if omitted")
@@ -405,6 +505,7 @@ def main():
     parser.add_argument("--gguf-only", action="store_true", help="Run metadata-only GGUF inventory")
     parser.add_argument("--dtype-only", action="store_true", help="Run synthetic FP16 versus FP32 CUDA GEMMs")
     parser.add_argument("--gguf-tensor-bench", action="store_true", help="Dequantize and benchmark real Q4_K/Q5_K GGUF projections")
+    parser.add_argument("--tiled-bench", action="store_true", help="Compare full and tiled execution on real Q4_K/Q5_K tensors")
     args = parser.parse_args()
 
     if args.schema_only:
@@ -419,8 +520,12 @@ def main():
         benchmark_transformer_dtypes()
         return
 
-    if args.gguf_tensor_bench or args.image is None:
+    if args.gguf_tensor_bench:
         benchmark_real_gguf_tensors()
+        return
+
+    if args.tiled_bench or args.image is None:
+        benchmark_tiled_gguf_execution()
         return
 
     image_path = args.image
