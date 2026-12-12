@@ -572,7 +572,7 @@ def benchmark_block_dequantization():
     # Same proven MiniMax H3 policy: trim the Windows process working set
     # every 15 transformer blocks. This drops resident mmap/cache pages;
     # empty_cache() alone does not do that.
-    trim_interval_blocks = 15
+    trim_interval_blocks = 10
     psapi = ctypes.WinDLL("psapi")
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     empty_working_set = psapi.EmptyWorkingSet
