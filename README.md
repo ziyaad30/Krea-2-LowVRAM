@@ -21,3 +21,12 @@ No command-line prompts or arguments are required. The browser UI controls promp
 ## Requirements
 
 Install the packages in `requirements.txt` into the existing CUDA-enabled Python environment. Keep the installed PyTorch build; do not replace it with a CPU-only build.
+
+### 1280×720 — 8-step generation result
+
+![Krea 2 generation result](outputs/krea_t2i_1797069305_1280x720_8steps.png)
+
+**Elapsed:** 13:44
+**Resolution:** 1280×720
+**Steps:** 8
+**GPU:** NVIDIA GTX 1650 4GB
