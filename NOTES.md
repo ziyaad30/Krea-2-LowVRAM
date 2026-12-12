@@ -537,3 +537,12 @@ that convention; it must be cross-checked against Krea's pipeline.
   Qwen-derived text sequence. It validates real text-to-DiT integration and
   all 28 real GGUF blocks, but is not yet full image generation or a real
   VAE-encoded image test. No intermediate tensors are written to disk.
+
+
+## Krea debug entrypoint and isolated Qwen worker — 2026-12-12
+
+- `krea_debug.py` is the single PyCharm launcher for the integrated text-to-DiT diagnostic.
+- Qwen encoding lives in importable `krea_text_encoder.py`; its encoder runs in a spawned child process.
+- The child sends only the real Qwen layer-tap array back to the parent and exits. Process termination unloads llama.cpp Python/native modules and releases its CUDA/RAM allocations before Krea weights are loaded.
+- The parent then runs learned shared text conditioning and all 28 Krea DiT blocks.
+- `debug_text_encoder.py` is retired as an entrypoint; use `krea_debug.py`.
