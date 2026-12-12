@@ -1009,7 +1009,9 @@ def benchmark_dit_stack():
         # Final modulation and 2x2 patch output projection (64 channels/patch).
         image_hidden = x[:, 8:, :]
         final_mod = timestep_embedding + last_mod
-        final_scale, final_shift = final_mod.chunk(2, dim=-1)
+        if tuple(final_mod.shape) != (2, 6144):
+            raise RuntimeError(f"Final modulation shape={tuple(final_mod.shape)} expected=(2, 6144)")
+        final_scale, final_shift = final_mod.unbind(dim=0)
         final_normed = image_hidden.float() * torch.rsqrt(
             image_hidden.float().square().mean(dim=-1, keepdim=True) + 1.0e-5
         )
