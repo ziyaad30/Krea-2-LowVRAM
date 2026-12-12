@@ -359,3 +359,26 @@ that convention; it must be cross-checked against Krea's pipeline.
   twelve distinct [tokens,2560] outputs are verified.
 - Keep the proven final-embedding path intact. No encoder tensors or
   intermediate outputs are written to disk.
+
+
+### Qwen3-VL layer-output probe — user result — 2026-12-12
+
+- User-run `llama_get_layer_output(ctx, &token_count, &embedding_width)`
+  returned a valid finite array of shape (13,2560), matching token count and
+  width. Its maximum absolute difference from the per-token
+  `llama_get_embeddings_ith` output was 4722.42, so it is a distinct buffer.
+- The function interface tested has no layer-index argument. This confirms
+  one distinct layer-output buffer, not twelve separately addressable taps.
+  The 12-tap requirement remains unresolved; do not treat the API candidate
+  count as a count of available hidden-state layers.
+- User requested native llama.cpp verbosity be disabled for future tests.
+  Updated `debug_text_encoder.py` to install a no-op native
+  `llama_log_set` callback before model loading and to print a compact
+  `[LOG]` status. It also reports the exposed layer-output signature,
+  argtypes, and first docstring line where available.
+- Latest diagnostic commit: `e8bd9725fc6958f10b49c33a786c623e11ddc8a3`.
+- Pending: user-run diagnostic to verify native log suppression and return
+  the compact `[LAYER_API]`, `[LAYER_OUTPUT]`, and `[RESULT]` lines.
+  Next implementation decision depends on the actual callable ABI and the
+  installed llama.cpp build; likely need a per-layer capture extension if
+  the custom function exposes only a single final buffer.
