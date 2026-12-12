@@ -10,7 +10,7 @@ from pathlib import Path
 
 from flask import Flask, jsonify, render_template, request, send_from_directory
 
-from krea_debug import generate_image
+from krea_debug import GenerationCancelled, generate_image
 
 ROOT = Path(__file__).resolve().parent
 OUTPUTS = ROOT / "outputs"
@@ -19,21 +19,23 @@ OUTPUTS.mkdir(exist_ok=True)
 app = Flask(__name__)
 _state_lock = threading.Lock()
 _generation_lock = threading.Lock()
+_cancel_event = threading.Event()
 _state = {
     "running": False, "stage": "idle", "message": "Ready to create",
-    "step": 0, "total_steps": 0, "image": None, "error": None,
-    "started_at": None, "elapsed_s": 0, "step_times": [], "eta_s": None,
+    "step": 0, "total_steps": 0, "denoising_completed": 0, "total_blocks": 0,
+    "current_step": 0, "current_block": 0, "image": None, "error": None,
+    "started_at": None, "elapsed_s": 0, "block_times": [], "eta_s": None,
 }
 
 
 def update_state(values):
     with _state_lock:
-        if values.get("stage") == "sampling" and values.get("step_elapsed_s") is not None:
-            times = _state.setdefault("step_times", [])
-            times.append(float(values["step_elapsed_s"]))
-            del times[:-3]
-            completed = int(values.get("step", 0))
-            total = int(values.get("total_steps", _state.get("total_steps", 0)))
+        if values.get("stage") == "denoising" and values.get("block_elapsed_s") is not None:
+            times = _state.setdefault("block_times", [])
+            times.append(float(values["block_elapsed_s"]))
+            del times[:-8]
+            completed = int(values.get("denoising_completed", _state.get("denoising_completed", 0)))
+            total = int(values.get("total_blocks", _state.get("total_blocks", 0)))
             average = sum(times) / len(times)
             _state["eta_s"] = round(average * max(0, total - completed) + 2.0, 1)
         if values.get("stage") == "complete":
@@ -42,26 +44,32 @@ def update_state(values):
         if _state.get("started_at"):
             _state["elapsed_s"] = round(time.time() - _state["started_at"], 1)
 
-
 def generation_worker(config):
     if not _generation_lock.acquire(blocking=False):
         update_state({"running": False, "stage": "error", "error": "A generation is already running."})
         return
     try:
+        _cancel_event.clear()
         update_state({
             "running": True, "stage": "starting", "message": "Preparing generation…",
-            "step": 0, "total_steps": config["steps"], "image": None,
-            "error": None, "started_at": time.time(), "elapsed_s": 0, "step_times": [], "eta_s": None,
+            "step": 0, "total_steps": config["steps"],
+            "denoising_completed": 0, "total_blocks": config["steps"] * 28,
+            "current_step": 0, "current_block": 0,
+            "image": None, "error": None, "started_at": time.time(),
+            "elapsed_s": 0, "block_times": [], "eta_s": None,
         })
-        image_path = generate_image(**config, progress=update_state)
+        image_path = generate_image(**config, progress=update_state, cancel_check=_cancel_event.is_set)
         update_state({"running": False, "stage": "complete", "message": "Generation complete",
                       "image": f"/outputs/{Path(image_path).name}"})
+    except GenerationCancelled:
+        update_state({"running": False, "stage": "cancelled", "message": "Generation cancelled",
+                      "error": None, "eta_s": None})
     except Exception as exc:
         update_state({"running": False, "stage": "error",
                       "message": "Generation stopped", "error": f"{type(exc).__name__}: {exc}"})
     finally:
+        _cancel_event.clear()
         _generation_lock.release()
-
 
 @app.get("/")
 def index():
@@ -105,8 +113,17 @@ def status():
         snapshot = dict(_state)
     if snapshot.get("started_at") and snapshot["running"]:
         snapshot["elapsed_s"] = round(time.time() - snapshot["started_at"], 1)
-    snapshot.pop("step_times", None)
+    snapshot.pop("block_times", None)
     return jsonify(snapshot)
+
+
+@app.post("/api/cancel")
+def cancel_generation():
+    if not _state.get("running"):
+        return jsonify({"error": "No generation is running."}), 409
+    _cancel_event.set()
+    update_state({"stage": "cancelling", "message": "Cancelling after the current denoising block…"})
+    return jsonify({"accepted": True})
 
 
 @app.post("/api/generate")
