@@ -136,7 +136,7 @@ def start_generation():
         height = int(data.get("height", 256))
         trim_block = int(data.get("trim_block", 7))
         seed = int(data.get("seed", -1))
-    use_mystic_lora = data.get("use_mystic_lora", False)
+        use_mystic_lora = data.get("use_mystic_lora", False)
     except (TypeError, ValueError):
         return jsonify({"error": "Steps, dimensions, trim block and seed must be whole numbers."}), 400
     if not prompt:
