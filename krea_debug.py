@@ -30,7 +30,7 @@ def _save_image(decoded, path: Path, width: int, height: int):
     image.save(path)
 
 
-def generate_image(prompt: str, steps: int = 8, width: int = 256, height: int = 256, progress=None, trim_block: int = 7, cancel_check=None, seed: int = -1):
+def generate_image(prompt: str, steps: int = 8, width: int = 256, height: int = 256, progress=None, trim_block: int = 7, cancel_check=None, seed: int = -1, use_mystic_lora: bool = False):
     prompt = prompt.strip()
     if not prompt:
         raise ValueError("Prompt cannot be empty")
@@ -73,6 +73,26 @@ def generate_image(prompt: str, steps: int = 8, width: int = 256, height: int = 
     gc.collect()
 
     device = torch.device("cuda")
+    lora_state = None
+    lora_scale = 1.0
+    if use_mystic_lora:
+        from management.settings import MYSTIC_LORA_PATH, MYSTIC_LORA_STRENGTH
+        lora_path = Path(MYSTIC_LORA_PATH)
+        if not lora_path.is_file():
+            raise FileNotFoundError(f"Mystic LoRA is enabled but was not found: {lora_path}")
+        report("lora", "Loading Mystic LoRA into system memory…")
+        from safetensors.torch import load_file
+        lora_state = load_file(str(lora_path), device="cpu")
+        if len(lora_state) != 512:
+            raise RuntimeError(f"Mystic LoRA tensor count changed: expected 512, found {len(lora_state)}")
+        if not all(t.dtype == torch.bfloat16 for t in lora_state.values()):
+            raise RuntimeError("Mystic LoRA must contain BF16 adapter tensors.")
+        if not all(bool(torch.isfinite(t).all().item()) for t in lora_state.values()):
+            raise RuntimeError("Mystic LoRA contains NaN or Inf.")
+        lora_scale = float(MYSTIC_LORA_STRENGTH)
+        print(f"[LORA] enabled=True tensors={len(lora_state)} strength={lora_scale:g} path={lora_path}", flush=True)
+    else:
+        print("[LORA] enabled=False (checkpoint not loaded)", flush=True)
     if seed < -1:
         raise ValueError("Seed must be -1 (random) or a non-negative integer.")
     actual_seed = secrets.randbelow(2**32) if seed == -1 else seed
@@ -109,6 +129,7 @@ def generate_image(prompt: str, steps: int = 8, width: int = 256, height: int = 
         velocity_array = benchmark_dit_stack(
             caption, latent_array, timestep_value=timestep_value, trim_block=trim_block,
             progress=block_progress, cancel_check=check_cancel,
+            lora_state=lora_state, lora_scale=lora_scale,
         )
         check_cancel()
         velocity = torch.from_numpy(velocity_array).to(device=device, dtype=torch.float32)
@@ -126,6 +147,9 @@ def generate_image(prompt: str, steps: int = 8, width: int = 256, height: int = 
         gc.collect()
 
     check_cancel()
+    if lora_state is not None:
+        del lora_state
+        gc.collect()
     del caption
     gc.collect()
     check_cancel()
