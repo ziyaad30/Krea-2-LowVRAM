@@ -849,7 +849,7 @@ def benchmark_shared_projection_execution(conditioning_input=None):
     return caption_result
 
 
-def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_value=0.5, trim_block=7):
+def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_value=0.5, trim_block=7, progress=None, cancel_check=None):
     """Run all 28 Krea blocks with real Qwen text and a supplied T2I noise latent."""
     from management.settings import KREA_TRANSFORMER_GGUF_PATH
     from gguf import GGUFReader
@@ -1065,6 +1065,9 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
     try:
         with torch.inference_mode():
             for block_id in block_ids:
+                if cancel_check:
+                    cancel_check()
+                block_started = time.perf_counter()
                 source = block_map[block_id]
                 if set(source) != expected:
                     raise RuntimeError(
@@ -1130,8 +1133,13 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
                 if not finite:
                     failures.append(block_id)
                     raise RuntimeError(f"Block {block_id} produced non-finite hidden states.")
+                block_elapsed = time.perf_counter() - block_started
+                if progress:
+                    progress({"block": block_id + 1, "elapsed_s": block_elapsed})
+                if cancel_check:
+                    cancel_check()
                 print(
-                    f"[PROGRESS] dit_block={block_id + 1:02d}/28 "
+                    f"[PROGRESS] denoising_block={block_id + 1:02d}/28 "
                     f"load_ms={load_ms:.0f} forward_ms={forward_ms:.0f} "
                     f"ram_mib={psutil.Process(os.getpid()).memory_info().rss/(1024**2):.0f}",
                     flush=True,
