@@ -1111,14 +1111,6 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
     image_tokens = torch.nn.functional.linear(patch_input, first_weight, first_bias)
     x = torch.cat((text_tokens, image_tokens), dim=1)
 
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    psapi = ctypes.WinDLL("psapi")
-    trim = psapi.EmptyWorkingSet
-    trim.argtypes = [wintypes.HANDLE]
-    trim.restype = wintypes.BOOL
-    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
-    handle = kernel32.GetCurrentProcess()
-
     image_hidden = None
     image_patches = None
     predicted_latents = None
@@ -1150,7 +1142,6 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
                     arr = np.array(tensor.data, dtype=np.float32, order="C", copy=True)
                     weights[name] = torch.from_numpy(arr).to(device=device)
                     del arr
-                torch.cuda.synchronize()
                 load_ms = (time.perf_counter() - load_started) * 1000.0
                 total_load_ms += load_ms
 
