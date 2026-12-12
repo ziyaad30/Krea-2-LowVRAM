@@ -252,6 +252,7 @@ def benchmark_transformer_dtypes():
                 x = x32 if dtype == torch.float32 else x32.to(dtype)
                 weight = w32 if dtype == torch.float32 else w32.to(dtype)
                 torch.cuda.synchronize()
+                torch.cuda.reset_peak_memory_stats()
                 try:
                     _ = torch.matmul(x, weight)
                     torch.cuda.synchronize()
