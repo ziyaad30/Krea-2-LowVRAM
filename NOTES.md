@@ -653,3 +653,13 @@ that convention; it must be cross-checked against Krea's pipeline.
 - Lower values (for example 1, 2, or 3) trim the Windows process working set more frequently. The setting has no arbitrary upper limit; values above 28 effectively trim at the end of the stack only.
 - This controls Windows resident working-set trimming, not CUDA tensor allocation. It may reduce reported/system RAM residency but does not guarantee lower VRAM use or lower total memory demand.
 - Runtime memory impact still needs to be measured by the user on the GTX 1650 system.
+
+
+## Studio cancellation, block-level Denoising, and browser persistence
+
+- Added a visible Cancel control while a generation is active. The request sets a cooperative cancellation event; the sampler checks it at every DiT block boundary, not only between complete sampling steps. A currently executing CUDA block must finish, then its temporary block tensors are released before cancellation exits. Cancellation is reported as CANCELLED, not as a generation error.
+- Cancellation is also checked before text encoding, after the isolated Qwen worker returns, after conditioning, between denoising steps, and before VAE decode. An already-running text-encoder operation or VAE decode is not forcibly interrupted mid-operation.
+- The Live Activity progress label is **DENOISING**. Progress is counted per completed transformer block across the entire render: total work is inference_steps × 28. The UI reports completed/total blocks, percentage, current step and block. ETA is recalculated from recent measured block durations, so it moves as blocks complete rather than waiting for a whole step.
+- Browser localStorage persists the actual Studio input fields (prompt, width, height, inference steps, and trim-block interval) and restores them when the page is reopened. The current interface has no negative-prompt or editable seed/precision field to persist.
+- Source changes are pushed. Runtime cancellation, progress cadence, ETA accuracy, and browser persistence still require testing on the user's Windows/PyCharm machine.
+- The mandatory maximum-resolution sweep remains outstanding: progressively test complete T2I generations and record peak VRAM, peak system RAM, runtime, largest reliable dimensions, and first failing dimensions on the GTX 1650 4 GB / 16 GB RAM system.
