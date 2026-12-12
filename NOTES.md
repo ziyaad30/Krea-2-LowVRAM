@@ -437,3 +437,22 @@ that convention; it must be cross-checked against Krea's pipeline.
   Then locate matching native source/build and implement selectable capture
   for the 12 required Qwen3-VL layers, preserving the existing block-24 API
   for H3 compatibility. Native log suppression remains enabled.
+
+
+### Installed native llama.dll identified — 2026-12-12
+
+- User confirmed the active native binary is
+  `C:\Users\User\anaconda3\envs\Minimax-H3-Modal\Lib\site-packages\llama_cpp\lib\llama.dll`.
+  Python binding is the matching `llama_cpp\llama_cpp.py` in that environment.
+- Native API docstring identifies the existing capture as block-24 output.
+  The H3 GitHub repository contains the Python call site but not the native
+  DLL source/build project. Do not patch or replace the DLL blindly; preserve
+  H3 compatibility.
+- Added compact build fingerprinting to `debug_text_encoder.py`: package
+  version, DLL size and SHA-256, llama.cpp system info, and any recorded
+  direct-install source URL/commit from package metadata.
+- Commit: `7d2e9b83339407911758ed141ff5ed42fb8e7a25`.
+- Next: obtain this fingerprint to identify the exact custom native build
+  and source lineage, then implement the multi-layer capture API against
+  matching native source. The existing H3 block-24 function must remain
+  unchanged and callable.
