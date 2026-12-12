@@ -603,6 +603,9 @@ def run():
                 f"[RESULT] {'PASS' if conditioning_finite and conditioned.shape[1:] == (12, 2560) else 'FAIL'}_KREA_PROMPT_CONDITIONING",
                 flush=True,
             )
+            if conditioning_finite and conditioned.shape[1:] == (12, 2560):
+                from debug import benchmark_shared_projection_execution
+                benchmark_shared_projection_execution(conditioned)
             del stacked, conditioned
         elapsed = time.perf_counter() - started
 
