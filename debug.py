@@ -894,8 +894,8 @@ def benchmark_dit_stack():
     trim = psapi.EmptyWorkingSet
     trim.argtypes = [wintypes.HANDLE]
     trim.restype = wintypes.BOOL
-    handle = kernel32.GetCurrentProcess()
     kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    handle = kernel32.GetCurrentProcess()
 
     failures = []
     total_load_ms = 0.0
