@@ -1282,9 +1282,8 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
         )
     finally:
         del x, tvec, cos, sin, block_map, reader, shared, first_weight, first_bias, last_weight, last_bias, last_norm, last_mod, patch_input, image_tokens, text_tokens, timestep_embedding, image_hidden, image_patches, predicted_latents
-        # Do not flush the CUDA allocator here: this function runs once per
-        # denoising step. The caller releases the cached blocks once, before VAE.
-        gc.collect()
+        # Do not flush the CUDA allocator or run cyclic GC here: this function
+        # runs once per denoising step. The caller clears CUDA cache once before VAE.
     if predicted_latents_result is None:
         raise RuntimeError("DiT did not produce a finite latent prediction")
     return predicted_latents_result
