@@ -1136,8 +1136,6 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
                 block_elapsed = time.perf_counter() - block_started
                 if progress:
                     progress({"block": block_id + 1, "elapsed_s": block_elapsed})
-                if cancel_check:
-                    cancel_check()
                 print(
                     f"[PROGRESS] denoising_block={block_id + 1:02d}/28 "
                     f"load_ms={load_ms:.0f} forward_ms={forward_ms:.0f} "
@@ -1151,6 +1149,8 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
                 if (block_id + 1) % trim_block == 0 or block_id == 27:
                     if not trim(handle):
                         raise ctypes.WinError(ctypes.get_last_error())
+                if cancel_check:
+                    cancel_check()
 
         torch.cuda.synchronize()
         # Final modulation and 2x2 patch output projection (64 channels/patch).
