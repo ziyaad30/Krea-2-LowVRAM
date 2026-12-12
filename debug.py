@@ -655,7 +655,7 @@ def benchmark_shared_tensor_dequantization():
     gc.collect()
 
 
-def benchmark_shared_projection_execution(conditioning_input=None):
+def benchmark_shared_projection_execution(conditioning_input=None, lora_state=None, lora_scale=1.0):
     """Validate shared matrices and execute Krea conditioning; accepts real [seq,12,2560] Qwen taps."""
     from management.settings import KREA_TRANSFORMER_GGUF_PATH
     from gguf import GGUFReader
@@ -738,29 +738,73 @@ def benchmark_shared_projection_execution(conditioning_input=None):
                 del arr
         return layer
 
-    def linear(x, layer, key):
-        return torch.nn.functional.linear(x, layer[key])
+    adapter_modules = (
+        "attn.gate", "attn.wk", "attn.wo", "attn.wq",
+        "attn.wv", "mlp.down", "mlp.gate", "mlp.up",
+    )
+
+    def load_adapter_layer(adapter_prefix, layer):
+        adapters = {}
+        if lora_state is None:
+            return adapters
+        for module in adapter_modules:
+            target = f"diffusion_model.{adapter_prefix}{module}"
+            a_key, b_key = target + ".lora_A.weight", target + ".lora_B.weight"
+            if a_key not in lora_state or b_key not in lora_state:
+                raise RuntimeError(f"Mystic LoRA is missing text-fusion adapter pair for {target}")
+            a_cpu, b_cpu = lora_state[a_key], lora_state[b_key]
+            base_weight = layer[module + ".weight"]
+            if (
+                a_cpu.ndim != 2 or b_cpu.ndim != 2
+                or a_cpu.shape[0] != b_cpu.shape[1]
+                or a_cpu.shape[1] != base_weight.shape[1]
+                or b_cpu.shape[0] != base_weight.shape[0]
+            ):
+                raise RuntimeError(
+                    f"Mystic text-fusion LoRA dimensions mismatch for {target}: "
+                    f"A={tuple(a_cpu.shape)} B={tuple(b_cpu.shape)} "
+                    f"base={tuple(base_weight.shape)}"
+                )
+            adapters[module + ".weight"] = (
+                a_cpu.to(device=device, dtype=torch.float32),
+                b_cpu.to(device=device, dtype=torch.float32),
+            )
+        if len(adapters) != 8:
+            raise RuntimeError(f"Expected 8 Mystic text-fusion adapters, found {len(adapters)}")
+        print(f"[LORA] text_fusion={adapter_prefix.rstrip('.')} adapters={len(adapters)}/8", flush=True)
+        return adapters
+
+    def linear(x, layer, key, adapter_weights=None):
+        result = torch.nn.functional.linear(x, layer[key])
+        adapter = adapter_weights.get(key) if adapter_weights is not None else None
+        if adapter is not None:
+            low_rank = torch.nn.functional.linear(x, adapter[0])
+            update = torch.nn.functional.linear(low_rank, adapter[1])
+            result = result + update * float(lora_scale)
+        return result
 
     def rms(x, scale):
         x32 = x.float()
         return (x32 * torch.rsqrt(x32.square().mean(dim=-1, keepdim=True) + 1.0e-5)
                 * (scale.float() + 1.0)).to(x.dtype)
 
-    def fusion_block(x, layer):
+    def fusion_block(x, layer, adapter_prefix):
+        adapter_weights = load_adapter_layer(adapter_prefix, layer)
         h = rms(x, layer["prenorm.scale"])
-        q = linear(h, layer, "attn.wq.weight").view(*h.shape[:-1], 20, 128).transpose(1, 2)
-        k = linear(h, layer, "attn.wk.weight").view(*h.shape[:-1], 20, 128).transpose(1, 2)
-        v = linear(h, layer, "attn.wv.weight").view(*h.shape[:-1], 20, 128).transpose(1, 2)
+        q = linear(h, layer, "attn.wq.weight", adapter_weights).view(*h.shape[:-1], 20, 128).transpose(1, 2)
+        k = linear(h, layer, "attn.wk.weight", adapter_weights).view(*h.shape[:-1], 20, 128).transpose(1, 2)
+        v = linear(h, layer, "attn.wv.weight", adapter_weights).view(*h.shape[:-1], 20, 128).transpose(1, 2)
         q = rms(q, layer["attn.qknorm.qnorm.scale"])
         k = rms(k, layer["attn.qknorm.knorm.scale"])
         a = torch.nn.functional.scaled_dot_product_attention(q, k, v, dropout_p=0.0, is_causal=False)
         a = a.transpose(1, 2).contiguous().view(*h.shape)
-        a = a * torch.sigmoid(linear(h, layer, "attn.gate.weight"))
-        x = x + linear(a, layer, "attn.wo.weight")
+        a = a * torch.sigmoid(linear(h, layer, "attn.gate.weight", adapter_weights))
+        x = x + linear(a, layer, "attn.wo.weight", adapter_weights)
         h = rms(x, layer["postnorm.scale"])
-        gated = linear(h, layer, "mlp.gate.weight")
-        up = linear(h, layer, "mlp.up.weight")
-        x = x + linear(torch.nn.functional.silu(gated) * up, layer, "mlp.down.weight")
+        gated = linear(h, layer, "mlp.gate.weight", adapter_weights)
+        up = linear(h, layer, "mlp.up.weight", adapter_weights)
+        x = x + linear(torch.nn.functional.silu(gated) * up, layer, "mlp.down.weight", adapter_weights)
+        del adapter_weights
         return x
 
     # The reference path: 12 encoder taps -> 2 layerwise blocks -> 12:1
@@ -782,7 +826,7 @@ def benchmark_shared_projection_execution(conditioning_input=None):
     for layer_id in range(2):
         prefix = f"txtfusion.layerwise_blocks.{layer_id}."
         layer = load_layer(prefix)
-        x = fusion_block(x, layer)
+        x = fusion_block(x, layer, prefix)
         torch.cuda.synchronize()
         finite = bool(torch.isfinite(x).all().item())
         print(f"[FUSION] layerwise={layer_id} shape={tuple(x.shape)} finite={finite} {'PASS' if finite else 'FAIL'}")
@@ -801,7 +845,7 @@ def benchmark_shared_projection_execution(conditioning_input=None):
     for layer_id in range(2):
         prefix = f"txtfusion.refiner_blocks.{layer_id}."
         layer = load_layer(prefix)
-        x = fusion_block(x, layer)
+        x = fusion_block(x, layer, prefix)
         torch.cuda.synchronize()
         finite = bool(torch.isfinite(x).all().item())
         print(f"[FUSION] refiner={layer_id} shape={tuple(x.shape)} finite={finite} {'PASS' if finite else 'FAIL'}")
@@ -870,7 +914,7 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
     print("[START] Krea real 28-block transformer stack (FP32; sequential block residency)")
     print(f"[MEMORY] trim_block_interval={trim_block}")
     if lora_state is not None:
-        print(f"[LORA] enabled=True strength={float(lora_scale):g} adapter_targets=256", flush=True)
+        print(f"[LORA] enabled=True strength={float(lora_scale):g} dit_adapter_targets=224", flush=True)
     else:
         print("[LORA] enabled=False", flush=True)
     reader = GGUFReader(str(path), mode="r")
