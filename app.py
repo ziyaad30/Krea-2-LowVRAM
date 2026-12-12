@@ -1,8 +1,11 @@
 """Flask web interface for Krea 2 Turbo. Run this file from PyCharm."""
 from __future__ import annotations
 
+import subprocess
 import threading
 import time
+
+import psutil
 from pathlib import Path
 
 from flask import Flask, jsonify, render_template, request, send_from_directory
@@ -63,6 +66,37 @@ def generation_worker(config):
 @app.get("/")
 def index():
     return render_template("index.html")
+
+
+@app.get("/api/resources")
+def resources():
+    memory = psutil.virtual_memory()
+    result = {
+        "ram_used_gb": round((memory.total - memory.available) / (1024 ** 3), 1),
+        "ram_total_gb": round(memory.total / (1024 ** 3), 1),
+        "ram_percent": memory.percent,
+        "gpu_used_gb": None, "gpu_total_gb": None, "gpu_percent": None,
+        "gpu_util_percent": None, "gpu_available": False,
+    }
+    try:
+        completed = subprocess.run(
+            ["nvidia-smi", "--query-gpu=memory.used,memory.total,utilization.gpu",
+             "--format=csv,noheader,nounits"],
+            capture_output=True, text=True, timeout=2,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+        if completed.returncode == 0 and completed.stdout.strip():
+            used, total, utilization = (float(value.strip()) for value in completed.stdout.strip().splitlines()[0].split(","))
+            result.update({
+                "gpu_used_gb": round(used / 1024, 2),
+                "gpu_total_gb": round(total / 1024, 2),
+                "gpu_percent": round(used / total * 100, 1) if total else 0,
+                "gpu_util_percent": round(utilization, 1),
+                "gpu_available": True,
+            })
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    return jsonify(result)
 
 
 @app.get("/api/status")
