@@ -486,3 +486,25 @@ that convention; it must be cross-checked against Krea's pipeline.
   [SOURCE_CHECKOUT] and [SOURCE_HITS]. If the original local checkout
   contains the patch, extend that exact native source. If not, recover the
   patch from local build artifacts/history before rebuilding.
+
+
+### Real Krea Qwen3-VL conditioning confirmed — 2026-12-12
+
+- User-run test with the actual Krea chat template passed. Tokenization used
+  `add_special=False, parse_special=True`.
+- Full prompt: 52 tokens. The system plus user-header prefix measured 34
+  tokens and matched the beginning of the full token sequence exactly.
+- Native callback captured all 12 required hidden-state tensors:
+  `found=12/12`, no missing layers, shape and finiteness checks passed.
+- Stacked tensor: `(52, 12, 2560)`. After removing the verified 34-token
+  prefix, real prompt conditioning is `(18, 12, 2560)`, finite.
+- Result: `PASS_KREA_LAYER_CALLBACK` and
+  `PASS_KREA_PROMPT_CONDITIONING`. This is the first confirmed real
+  Qwen3-VL multi-layer Krea conditioning input; it is no longer synthetic.
+- Added `debug_conditioning_weights.py`, a metadata-only GGUF audit to
+  identify the exact learned fusion/refiner/caption tensor names and shapes.
+  It does not dequantize weights or write files.
+- Next implementation step: map those actual checkpoint tensors into the
+  fusion, refiner, and caption projector, then run the complete conditioning
+  path using the captured real `(18,12,2560)` input. Do not substitute
+  random/synthetic weights for the learned checkpoint parameters.
