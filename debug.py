@@ -561,7 +561,7 @@ def benchmark_parallel_tiled_dequant():
 
 
 def benchmark_block_dequantization():
-    """Audit exact CPU/GPU bytes for a complete resident transformer block."""
+    """Load a full GGUF block and exercise every matrix projection while resident."""
     from management.settings import KREA_TRANSFORMER_GGUF_PATH
     from gguf import GGUFReader
     from gguf.quants import dequantize
@@ -571,94 +571,97 @@ def benchmark_block_dequantization():
     if not path.is_file():
         raise FileNotFoundError(f"Krea transformer GGUF not found: {path}")
     if not torch.cuda.is_available():
-        raise RuntimeError("CUDA is required for the block residency audit.")
+        raise RuntimeError("CUDA is required for the block projection audit.")
 
     reader = GGUFReader(str(path), mode="r")
-    process = psutil.Process(os.getpid())
     device = torch.device("cuda")
     all_passed = True
+    projection_suffixes = (
+        "attn.gate.weight", "attn.wk.weight", "attn.wo.weight",
+        "attn.wq.weight", "attn.wv.weight", "mlp.down.weight",
+        "mlp.gate.weight", "mlp.up.weight",
+    )
 
     for block_id in (0, 10):
         tensors = [t for t in reader.tensors if t.name.startswith(f"blocks.{block_id}.")]
-        if not tensors:
-            raise RuntimeError(f"No GGUF tensors found for block {block_id}.")
-
-        packed_bytes = sum(int(t.data.nbytes) for t in tensors)
-        rss_before = process.memory_info().rss / (1024 ** 2)
-        rss_peak = rss_before
         retained_cpu = {}
+        packed_bytes = sum(int(t.data.nbytes) for t in tensors)
         expanded_bytes = 0
-        finite_cpu = True
         dequant_started = time.perf_counter()
-
         for tensor in tensors:
             value = np.array(
                 dequantize(tensor.data, tensor.tensor_type),
-                dtype=np.float32,
-                order="C",
-                copy=True,
+                dtype=np.float32, order="C", copy=True,
             )
             retained_cpu[tensor.name] = value
             expanded_bytes += int(value.nbytes)
-            finite_cpu = finite_cpu and bool(np.isfinite(value).all())
-            rss_peak = max(rss_peak, process.memory_info().rss / (1024 ** 2))
-
         dequant_ms = (time.perf_counter() - dequant_started) * 1000.0
-        rss_after = process.memory_info().rss / (1024 ** 2)
 
         torch.cuda.synchronize()
         torch.cuda.empty_cache()
         torch.cuda.reset_peak_memory_stats()
-        gpu_before = torch.cuda.memory_allocated()
         gpu_block = {}
         h2d_started = time.perf_counter()
-        finite_gpu = True
-        transfer_ok = True
-
-        try:
-            for name, value in retained_cpu.items():
-                gpu_value = torch.from_numpy(value).to(device=device, dtype=torch.float32)
-                finite_gpu = finite_gpu and bool(torch.isfinite(gpu_value).all().item())
-                gpu_block[name] = gpu_value
-            torch.cuda.synchronize()
-        except torch.cuda.OutOfMemoryError:
-            transfer_ok = False
-            torch.cuda.synchronize()
-
+        for name, value in retained_cpu.items():
+            gpu_block[name] = torch.from_numpy(value).to(device=device)
+        torch.cuda.synchronize()
         h2d_ms = (time.perf_counter() - h2d_started) * 1000.0
-        gpu_peak_mib = torch.cuda.max_memory_allocated() / (1024 ** 2)
-        gpu_resident_bytes = sum(t.numel() * t.element_size() for t in gpu_block.values())
-        gpu_resident_mib = gpu_resident_bytes / (1024 ** 2)
-        allocated_delta_mib = (torch.cuda.memory_allocated() - gpu_before) / (1024 ** 2)
-        byte_match = gpu_resident_bytes == expanded_bytes
+        resident_bytes = sum(v.numel() * v.element_size() for v in gpu_block.values())
+        byte_match = resident_bytes == expanded_bytes
+        selected = [
+            (name, weight) for name, weight in gpu_block.items()
+            if name.endswith(projection_suffixes) and weight.ndim == 2
+        ]
+        selected.sort(key=lambda item: item[0])
+        expected_names = [f"blocks.{block_id}.{suffix}" for suffix in projection_suffixes]
+        names_match = all(any(name == expected for name, _ in selected) for expected in expected_names)
+
+        token_results = []
+        compute_finite = True
+        compute_ok = True
+        for token_count in (64, 256):
+            started = time.perf_counter()
+            projection_count = 0
+            try:
+                for name, weight in selected:
+                    x = torch.randn((token_count, weight.shape[1]), device=device, dtype=torch.float32)
+                    y = torch.nn.functional.linear(x, weight)
+                    torch.cuda.synchronize()
+                    compute_finite = compute_finite and bool(torch.isfinite(y).all().item())
+                    if y.shape != (token_count, weight.shape[0]):
+                        compute_ok = False
+                    projection_count += 1
+                    del x, y
+            except torch.cuda.OutOfMemoryError:
+                compute_ok = False
+                torch.cuda.synchronize()
+            token_results.append((token_count, projection_count, (time.perf_counter()-started)*1000.0))
+
+        peak_mib = torch.cuda.max_memory_allocated() / (1024 ** 2)
         passed = (
-            transfer_ok and finite_cpu and finite_gpu
-            and len(gpu_block) == len(tensors) and byte_match
+            byte_match and names_match and len(gpu_block) == len(tensors)
+            and len(selected) == 8 and compute_ok and compute_finite
         )
         all_passed = all_passed and passed
-
+        timing = " ".join(f"t{n}_ms={ms:.1f}" for n, _, ms in token_results)
         print(
-            f"[BLOCK] id={block_id} tensors={len(tensors)} "
+            f"[BLOCK] id={block_id} tensors={len(gpu_block)} projections={len(selected)} "
             f"packed_mib={packed_bytes/(1024**2):.1f} "
-            f"expanded_mib={expanded_bytes/(1024**2):.1f} "
-            f"gpu_tensor_mib={gpu_resident_mib:.1f} "
-            f"allocated_delta_mib={allocated_delta_mib:.1f} "
+            f"resident_mib={resident_bytes/(1024**2):.1f} "
             f"dequant_ms={dequant_ms:.1f} h2d_ms={h2d_ms:.1f} "
-            f"gpu_peak_mib={gpu_peak_mib:.1f} "
-            f"rss_peak_delta_mib={rss_peak-rss_before:.1f} "
-            f"rss_after_delta_mib={rss_after-rss_before:.1f} "
-            f"finite={finite_cpu and finite_gpu} byte_match={byte_match} "
+            f"{timing} gpu_peak_mib={peak_mib:.1f} "
+            f"byte_match={byte_match} finite={compute_finite} "
             f"{'PASS' if passed else 'FAIL'}"
         )
 
         gpu_block.clear()
-        del gpu_block, retained_cpu
+        del gpu_block, retained_cpu, selected
         gc.collect()
         torch.cuda.synchronize()
         torch.cuda.empty_cache()
 
     del reader
-    print(f"[RESULT] {'PASS' if all_passed else 'FAIL'}_BLOCK_GPU_BYTE_AUDIT (all block tensors must be resident)")
+    print(f"[RESULT] {'PASS' if all_passed else 'FAIL'}_RESIDENT_BLOCK_PROJECTIONS (8 real GGUF projections at 64 and 256 tokens)")
 
 def main():
     parser = argparse.ArgumentParser(description="Krea 2 diagnostics and transformer benchmarks")
