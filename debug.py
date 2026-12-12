@@ -901,6 +901,42 @@ def release_krea_dit_reader():
     _KREA_DIT_READER_CACHE.clear()
 
 
+@torch.inference_mode()
+def _decode_krea_q4k_cuda(raw, row_count, input_width, device):
+    """Decode a Q4_K row tile on CUDA without expanding it on the CPU."""
+    block_bytes = 144
+    if input_width % 256:
+        raise ValueError(f"Q4_K input width is not block-aligned: {input_width}")
+    count = row_count * (input_width // 256)
+    raw_array = np.frombuffer(raw, dtype=np.uint8)
+    expected = count * block_bytes
+    if raw_array.size != expected:
+        raise ValueError(f"Q4_K tile byte count mismatch: {raw_array.size} != {expected}")
+    packed = torch.from_numpy(raw_array.copy()).to(device=device)
+    blocks = packed.view(count, block_bytes)
+    factors = blocks[:, :4].contiguous().view(torch.float16).to(torch.float32)
+    d, dmin = factors[:, 0:1], factors[:, 1:2]
+    scales = blocks[:, 4:16].to(torch.int32)
+    quants = blocks[:, 16:144].to(torch.int32)
+    parts = []
+    for group in range(4):
+        for half in range(2):
+            index = group * 2 + half
+            if index < 4:
+                scale = scales[:, index] & 63
+                minimum = scales[:, index + 4] & 63
+            else:
+                scale = (scales[:, index + 4] & 15) | ((scales[:, index - 4] >> 6) << 4)
+                minimum = (scales[:, index + 4] >> 4) | ((scales[:, index] >> 6) << 4)
+            q = quants[:, group * 32:(group + 1) * 32]
+            qv = (q & 15) if half == 0 else (q >> 4)
+            parts.append(
+                d * scale[:, None].float() * qv.float()
+                - dmin * minimum[:, None].float()
+            )
+    return torch.cat(parts, dim=1).reshape(row_count, input_width)
+
+
 def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_value=0.5, trim_block=7, progress=None, cancel_check=None, lora_state=None, lora_scale=1.0):
     """Run all 28 Krea blocks with real Qwen text and a supplied T2I noise latent."""
     from management.settings import KREA_TRANSFORMER_GGUF_PATH
@@ -1194,14 +1230,22 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
                     for row_start in range(0, output_rows, tile_rows):
                         row_stop = min(row_start + tile_rows, output_rows)
                         tile_started = time.perf_counter()
-                        tile_array = np.ascontiguousarray(
-                            dequantize(raw[row_start:row_stop], tensor.tensor_type),
-                            dtype=np.float32,
-                        )
-                        tile_weight = torch.from_numpy(tile_array).to(device=device)
+                        packed_rows = raw[row_start:row_stop]
+                        if tensor.tensor_type.name == "Q4_K":
+                            tile_weight = _decode_krea_q4k_cuda(
+                                packed_rows.tobytes(), row_stop - row_start,
+                                input_width, device,
+                            )
+                            tile_array = None
+                        else:
+                            tile_array = np.ascontiguousarray(
+                                dequantize(packed_rows, tensor.tensor_type),
+                                dtype=np.float32,
+                            )
+                            tile_weight = torch.from_numpy(tile_array).to(device=device)
                         projection_dequant_ms += (time.perf_counter() - tile_started) * 1000.0
                         result[..., row_start:row_stop] = torch.nn.functional.linear(value, tile_weight)
-                        del tile_array, tile_weight
+                        del packed_rows, tile_array, tile_weight
                     adapter = adapter_weights.get(name)
                     if adapter is not None:
                         low_rank = torch.nn.functional.linear(value, adapter[0])
