@@ -184,3 +184,12 @@ that convention; it must be cross-checked against Krea's pipeline.
   determine the transformer input/output interface. The VAE round-trip alone
   does not yet prove end-to-end Krea 2 generation compatibility.
 
+
+
+## Krea 2 Turbo transformer checkpoint received — 2026-12-12
+
+- User downloaded the transformer GGUF to:
+  `C:\\Users\\User\\PycharmProjects\\pythonProject\\models\\diffusion_models\\Krea-2-Turbo-Q4_K_M.gguf`.
+- Added `KREA_TRANSFORMER_GGUF_PATH` to `management/settings.py`; the existing VAE path remains unchanged.
+- The GGUF has not yet been parsed or loaded. Next task is a metadata-only inventory (GGUF version, architecture metadata, tensor count, tensor names/shapes/types, block count and approximate storage by quant type) through the existing root `debug.py`, launched with PyCharm Run and without command-line arguments.
+- Do not load transformer weights onto CUDA during inspection. Do not write tensor dumps or intermediate files. Keep diagnostic output compact.
