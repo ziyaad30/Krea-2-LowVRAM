@@ -3,3 +3,5 @@
 
 .canvas-overlay[hidden]{display:none!important}
 .empty-art[hidden]{display:none!important}
+
+.time-metrics{display:flex;align-items:center;gap:17px;font:8px "DM Mono",monospace;letter-spacing:1px;color:#77786e}.time-metrics span{display:flex;align-items:center;gap:7px}.time-metrics b{font-size:11px;font-weight:500;color:var(--acid);letter-spacing:.3px}
