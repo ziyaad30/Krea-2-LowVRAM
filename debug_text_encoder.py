@@ -528,13 +528,41 @@ def run():
             llama_cpp, "llama_vocab_n_tokens"
         ) else -1
 
-        prompt = TEST_PROMPT.encode("utf-8")
+        # Match the Krea 2 Qwen3-VL chat template used by its text encoder.
+        system_prefix = (
+            "<|im_start|>system\\n"
+            "Describe the image by detailing the color, shape, size, texture, quantity, text, "
+            "spatial relationships of the objects and background:<|im_end|>\\n"
+            "<|im_start|>user\\n"
+        )
+        formatted_prompt = (
+            system_prefix + TEST_PROMPT + "<|im_end|>\\n"
+            "<|im_start|>assistant\\n"
+        )
+        prompt_bytes = formatted_prompt.encode("utf-8")
+        prefix_bytes = system_prefix.encode("utf-8")
         token_buffer = (llama_cpp.llama_token * MAX_TOKENS)()
+        prefix_buffer = (llama_cpp.llama_token * MAX_TOKENS)()
         n_tokens = int(llama_cpp.llama_tokenize(
-            vocab, prompt, len(prompt), token_buffer, MAX_TOKENS, True, False
+            vocab, prompt_bytes, len(prompt_bytes), token_buffer,
+            MAX_TOKENS, False, True
         ))
-        if n_tokens <= 0:
-            raise RuntimeError(f"llama_tokenize returned {n_tokens}")
+        prefix_tokens = int(llama_cpp.llama_tokenize(
+            vocab, prefix_bytes, len(prefix_bytes), prefix_buffer,
+            MAX_TOKENS, False, True
+        ))
+        if n_tokens <= 0 or prefix_tokens <= 0:
+            raise RuntimeError(
+                f"llama_tokenize returned full={n_tokens} prefix={prefix_tokens}"
+            )
+        prefix_matches = list(token_buffer[:prefix_tokens]) == list(prefix_buffer[:prefix_tokens])
+        print(
+            f"[KREA_PROMPT] full_tokens={n_tokens} prefix_tokens={prefix_tokens} "
+            f"prefix_match={prefix_matches} prompt_chars={len(formatted_prompt)}",
+            flush=True,
+        )
+        if not prefix_matches:
+            raise RuntimeError("Krea system-prefix tokenization does not match full prompt")
 
         batch = llama_cpp.llama_batch_get_one(token_buffer, n_tokens)
         decode_rc = int(llama_cpp.llama_decode(ctx, batch))
@@ -557,7 +585,25 @@ def run():
         layer_output_ok = _probe_layer_output(
             binding, ctx, n_tokens, n_embd, result
         )
-        _report_krea_layer_capture(callback_state, n_tokens)
+        capture_ok = _report_krea_layer_capture(callback_state, n_tokens)
+        if capture_ok:
+            stacked = np.stack(
+                [callback_state["captured"][name] for name in _KREA_TENSOR_NAMES],
+                axis=1,
+            )
+            conditioned = stacked[prefix_tokens:]
+            conditioning_finite = bool(np.isfinite(conditioned).all())
+            print(
+                f"[KREA_CONDITIONING] raw={stacked.shape} "
+                f"prefix_removed={prefix_tokens} output={conditioned.shape} "
+                f"finite={conditioning_finite}",
+                flush=True,
+            )
+            print(
+                f"[RESULT] {'PASS' if conditioning_finite and conditioned.shape[1:] == (12, 2560) else 'FAIL'}_KREA_PROMPT_CONDITIONING",
+                flush=True,
+            )
+            del stacked, conditioned
         elapsed = time.perf_counter() - started
 
         print(
