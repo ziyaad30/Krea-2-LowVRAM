@@ -562,51 +562,62 @@ def benchmark_parallel_tiled_dequant():
 
 
 def inspect_shared_tensor_map():
-    """Compact metadata-only audit of tensors outside the 28 transformer blocks."""
+    """Compact metadata-only audit of shared Krea architecture tensors."""
     from management.settings import KREA_TRANSFORMER_GGUF_PATH
     from gguf import GGUFReader
 
     path = Path(KREA_TRANSFORMER_GGUF_PATH)
     if not path.is_file():
         raise FileNotFoundError(f"Krea transformer GGUF not found: {path}")
-
     reader = GGUFReader(str(path), mode="r")
     block_pattern = re.compile(r"^blocks\.\d+\.")
-    fusion_pattern = re.compile(r"^txtfusion\.layerwise_blocks\.(\d+)\.(.+)$")
+    layer_patterns = {
+        "layerwise": re.compile(r"^txtfusion\.layerwise_blocks\.(\d+)\.(.+)$"),
+        "refiner": re.compile(r"^txtfusion\.refiner_blocks\.(\d+)\.(.+)$"),
+    }
     shared = [t for t in reader.tensors if not block_pattern.match(t.name)]
     groups = {}
-    fusion_layers = {}
-    other = []
+    layer_entries = {key: {} for key in layer_patterns}
+    projector_count = 0
+    nonfusion = []
     for tensor in shared:
         prefix = tensor.name.split(".", 1)[0]
-        entry = groups.setdefault(prefix, {"count": 0, "bytes": 0})
-        entry["count"] += 1
-        entry["bytes"] += int(tensor.n_bytes)
-        match = fusion_pattern.match(tensor.name)
-        if match:
-            layer_id, suffix = int(match.group(1)), match.group(2)
-            fusion_layers.setdefault(layer_id, []).append(
-                (suffix, tuple(int(v) for v in tensor.shape), tensor.tensor_type.name)
-            )
-        else:
-            other.append(tensor)
+        group = groups.setdefault(prefix, {"count": 0, "bytes": 0})
+        group["count"] += 1
+        group["bytes"] += int(tensor.n_bytes)
+        matched = False
+        for kind, pattern in layer_patterns.items():
+            match = pattern.match(tensor.name)
+            if match:
+                layer_id = int(match.group(1))
+                layer_entries[kind].setdefault(layer_id, []).append(
+                    (match.group(2), tuple(int(v) for v in tensor.shape), tensor.tensor_type.name)
+                )
+                matched = True
+                break
+        if not matched and tensor.name == "txtfusion.projector.weight":
+            projector_count += 1
+            matched = True
+        if not matched:
+            nonfusion.append(tensor)
 
     total_bytes = sum(int(t.n_bytes) for t in shared)
-    layer_ids = sorted(fusion_layers)
-    signatures = [
-        tuple(sorted(entries))
-        for _, entries in sorted(fusion_layers.items())
-    ]
-    contiguous = bool(layer_ids) and layer_ids == list(range(layer_ids[0], layer_ids[-1] + 1))
-    same_schema = bool(signatures) and all(sig == signatures[0] for sig in signatures[1:])
     print(f"[SHARED] tensors={len(shared)} mib={total_bytes/(1024**2):.1f}")
-    for prefix, entry in sorted(groups.items(), key=lambda item: item[1]["bytes"], reverse=True):
-        print(f"[GROUP] {prefix} n={entry['count']} mib={entry['bytes']/(1024**2):.1f}")
-    print(f"[TXT_FUSION] layers={len(layer_ids)} ids={layer_ids} contiguous={contiguous} same_schema={same_schema}")
-    for layer_id in layer_ids:
-        print(f"[TXT_LAYER] {layer_id} tensors={len(fusion_layers[layer_id])}")
-    print(f"[NONFUSION] tensors={len(other)} names={','.join(t.name for t in sorted(other, key=lambda x: x.name))}")
-    passed = len(shared) == 68 and contiguous and same_schema and len(other) == 19
+    for prefix, group in sorted(groups.items(), key=lambda item: item[1]["bytes"], reverse=True):
+        print(f"[GROUP] {prefix} n={group['count']} mib={group['bytes']/(1024**2):.1f}")
+
+    checks = []
+    for kind, layers in layer_entries.items():
+        ids = sorted(layers)
+        signatures = [tuple(sorted(items)) for _, items in sorted(layers.items())]
+        contiguous = bool(ids) and ids == list(range(ids[0], ids[-1] + 1))
+        same_schema = bool(signatures) and all(sig == signatures[0] for sig in signatures[1:])
+        count_ok = all(len(items) == 12 for items in layers.values())
+        print(f"[TXT_{kind.upper()}] layers={len(ids)} ids={ids} contiguous={contiguous} same_schema={same_schema} tensors_per_layer={[len(layers[x]) for x in ids]}")
+        checks.append(len(ids) == 2 and contiguous and same_schema and count_ok)
+    print(f"[TXT_PROJECTOR] tensors={projector_count}")
+    print(f"[NONFUSION] tensors={len(nonfusion)}")
+    passed = len(shared) == 68 and all(checks) and projector_count == 1 and len(nonfusion) == 19
     print(f"[RESULT] {'PASS' if passed else 'FAIL'}_SHARED_ARCHITECTURE")
     del shared, reader
 
