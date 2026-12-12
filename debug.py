@@ -651,6 +651,90 @@ def benchmark_shared_tensor_dequantization():
     del shared, reader
     gc.collect()
 
+
+def benchmark_shared_projection_execution():
+    """Run every shared 2D projection with dimension-correct inputs and tiled CUDA weights."""
+    from management.settings import KREA_TRANSFORMER_GGUF_PATH
+    from gguf import GGUFReader
+    from gguf.quants import dequantize
+    import gc
+
+    if not torch.cuda.is_available():
+        raise RuntimeError("Shared projection execution requires CUDA.")
+    path = Path(KREA_TRANSFORMER_GGUF_PATH)
+    if not path.is_file():
+        raise FileNotFoundError(f"Krea transformer GGUF not found: {path}")
+    reader = GGUFReader(str(path), mode="r")
+    block_pattern = re.compile(r"^blocks\.\d+\.")
+    tensors = [
+        t for t in reader.tensors
+        if not block_pattern.match(t.name) and len(t.shape) == 2
+        and t.name != "txtfusion.projector.weight"
+    ]
+    device = torch.device("cuda")
+    token_count = 64
+    tile_rows = 128
+    groups = {}
+    failures = []
+    peak_vram = 0
+    started = time.perf_counter()
+
+    for index, tensor in enumerate(tensors, 1):
+        name = tensor.name
+        group_name = (
+            "txtfusion.layerwise" if name.startswith("txtfusion.layerwise_blocks.")
+            else "txtfusion.refiner" if name.startswith("txtfusion.refiner_blocks.")
+            else name.split(".", 1)[0]
+        )
+        stats = groups.setdefault(group_name, {"projections": 0, "rows": 0, "finite": True, "ms": 0.0})
+        raw = tensor.data
+        out_features, in_features = (int(raw.shape[0]), int(raw.shape[1]))
+        x = torch.randn((token_count, in_features), device=device, dtype=torch.float32)
+        projection_started = time.perf_counter()
+        finite = True
+        for row_start in range(0, out_features, tile_rows):
+            row_stop = min(row_start + tile_rows, out_features)
+            tile_np = np.ascontiguousarray(
+                dequantize(raw[row_start:row_stop], tensor.tensor_type),
+                dtype=np.float32,
+            ) if tensor.tensor_type.name.startswith("Q") else np.ascontiguousarray(
+                raw[row_start:row_stop], dtype=np.float32
+            )
+            tile = torch.from_numpy(tile_np).to(device=device)
+            output = torch.nn.functional.linear(x, tile)
+            finite = finite and bool(torch.isfinite(output).all().item())
+            del tile_np, tile, output
+        torch.cuda.synchronize()
+        elapsed_ms = (time.perf_counter() - projection_started) * 1000.0
+        peak_vram = max(peak_vram, torch.cuda.max_memory_allocated(device))
+        stats["projections"] += 1
+        stats["rows"] += out_features
+        stats["finite"] = stats["finite"] and finite
+        stats["ms"] += elapsed_ms
+        if not finite:
+            failures.append(name)
+        del x, raw
+        if index % 4 == 0:
+            gc.collect()
+        print(f"[PROGRESS] shared_projections={index}/{len(tensors)}", flush=True)
+
+    elapsed = time.perf_counter() - started
+    for group_name, stats in groups.items():
+        print(
+            f"[GROUP] {group_name} projections={stats['projections']} "
+            f"output_rows={stats['rows']} elapsed_ms={stats['ms']:.0f} finite={stats['finite']}"
+        )
+    passed = len(tensors) == 16 and not failures and all(s["finite"] for s in groups.values())
+    print(
+        f"[RESULT] {'PASS' if passed else 'FAIL'}_SHARED_PROJECTIONS "
+        f"projections={sum(s['projections'] for s in groups.values())}/16 "
+        f"tokens={token_count} tile_rows={tile_rows} peak_vram_mib={peak_vram/(1024**2):.0f} "
+        f"elapsed_s={elapsed:.1f} failures={len(failures)}"
+    )
+    del tensors, reader
+    torch.cuda.empty_cache()
+    gc.collect()
+
 def inspect_shared_tensor_map():
     """Compact metadata-only audit of shared Krea architecture tensors."""
     from management.settings import KREA_TRANSFORMER_GGUF_PATH
@@ -852,9 +936,14 @@ def main():
     parser.add_argument("--block-dequant", action="store_true", help="Run the all-28-block tiled projection sweep")
     parser.add_argument("--shared-map", action="store_true", help="Inspect shared transformer tensors without loading weights")
     parser.add_argument("--shared-dequant", action="store_true", help="Dequantize and validate all shared GGUF tensors sequentially")
+    parser.add_argument("--shared-projections", action="store_true", help="Execute every shared 2D projection using tiled CUDA weights")
     args = parser.parse_args()
 
-    if args.shared_dequant or (args.image is None and not any((args.schema_only, args.gguf_only, args.dtype_only, args.gguf_tensor_bench, args.tiled_bench, args.parallel_dequant, args.block_dequant, args.shared_map))):
+    if args.shared_projections or (args.image is None and not any((args.schema_only, args.gguf_only, args.dtype_only, args.gguf_tensor_bench, args.tiled_bench, args.parallel_dequant, args.block_dequant, args.shared_map, args.shared_dequant))):
+        benchmark_shared_projection_execution()
+        return
+
+    if args.shared_dequant:
         benchmark_shared_tensor_dequantization()
         return
 
