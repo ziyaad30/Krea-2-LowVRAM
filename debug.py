@@ -961,21 +961,31 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
         patch_input = torch.randn((1, image_count, 64), device=device, dtype=torch.float32) * 0.02
         image_kind = "synthetic"
     else:
-        latent_array = np.asarray(latent_input, dtype=np.float32)
-        if latent_array.ndim != 5 or latent_array.shape[:3] != (1, 16, 1):
-            raise ValueError(
-                f"Expected T2I latent input [1,16,1,H,W], got {latent_array.shape}"
-            )
-        if not np.isfinite(latent_array).all():
-            raise ValueError("T2I latent input contains NaN or Inf")
-        latent_h, latent_w = int(latent_array.shape[-2]), int(latent_array.shape[-1])
+        if isinstance(latent_input, torch.Tensor):
+            latent_tensor = latent_input.to(device=device, dtype=torch.float32)
+            if latent_tensor.ndim != 5 or tuple(latent_tensor.shape[:3]) != (1, 16, 1):
+                raise ValueError(
+                    f"Expected T2I latent input [1,16,1,H,W], got {tuple(latent_tensor.shape)}"
+                )
+            if not bool(torch.isfinite(latent_tensor).all().item()):
+                raise ValueError("T2I latent input contains NaN or Inf")
+        else:
+            latent_array = np.asarray(latent_input, dtype=np.float32)
+            if latent_array.ndim != 5 or latent_array.shape[:3] != (1, 16, 1):
+                raise ValueError(
+                    f"Expected T2I latent input [1,16,1,H,W], got {latent_array.shape}"
+                )
+            if not np.isfinite(latent_array).all():
+                raise ValueError("T2I latent input contains NaN or Inf")
+            latent_tensor = torch.from_numpy(np.ascontiguousarray(latent_array)).to(device=device)
+        latent_h, latent_w = int(latent_tensor.shape[-2]), int(latent_tensor.shape[-1])
         if latent_h % 2 or latent_w % 2:
             raise ValueError(
                 f"VAE latent grid must be divisible by patch size 2, got {latent_h}x{latent_w}"
             )
         patch_grid_h, patch_grid_w = latent_h // 2, latent_w // 2
         image_count = patch_grid_h * patch_grid_w
-        latent_2d = torch.from_numpy(np.ascontiguousarray(latent_array[:, :, 0])).to(device=device)
+        latent_2d = latent_tensor[:, :, 0]
         patch_input = (
             latent_2d.reshape(1, 16, patch_grid_h, 2, patch_grid_w, 2)
             .permute(0, 2, 4, 1, 3, 5)
@@ -1226,8 +1236,9 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
                 )
                 del weights, adapter_weights, mod, prescale, preshift, pregate, postscale, postshift, postgate
                 del h, q, k, v, q_pair, k_pair, q_rot, k_rot, attn, hidden
-                torch.cuda.empty_cache()
-                gc.collect()
+                # The CUDA caching allocator can reuse these released block
+                # allocations. Emptying it here forces expensive reallocations
+                # on the next block and interrupts steady execution.
                 if (block_id + 1) % trim_block == 0 or block_id == 27:
                     if not trim(handle):
                         raise ctypes.WinError(ctypes.get_last_error())
@@ -1255,7 +1266,9 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
         )
         finite = bool(torch.isfinite(image_patches).all().item() and torch.isfinite(predicted_latents).all().item())
         if finite:
-            predicted_latents_result = np.ascontiguousarray(predicted_latents.detach().float().cpu().numpy())
+            # Keep the prediction on CUDA so the FlowMatch sampler can consume
+            # it directly without a GPU->CPU->GPU round trip between steps.
+            predicted_latents_result = predicted_latents.detach()
         peak_vram = torch.cuda.max_memory_allocated(device) / (1024 ** 2)
         elapsed = time.perf_counter() - started
         print(
@@ -1269,7 +1282,8 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
         )
     finally:
         del x, tvec, cos, sin, block_map, reader, shared, first_weight, first_bias, last_weight, last_bias, last_norm, last_mod, patch_input, image_tokens, text_tokens, timestep_embedding, image_hidden, image_patches, predicted_latents
-        torch.cuda.empty_cache()
+        # Do not flush the CUDA allocator here: this function runs once per
+        # denoising step. The caller releases the cached blocks once, before VAE.
         gc.collect()
     if predicted_latents_result is None:
         raise RuntimeError("DiT did not produce a finite latent prediction")
