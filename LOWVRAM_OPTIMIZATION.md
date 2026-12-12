@@ -20,7 +20,7 @@ The goal was not to make the whole model resident in VRAM. The goal was to keep 
 
 ### 2.1 Keep latents on the GPU between denoising steps
 
-**Files:** `krea_debug.py`, `engine/krea_dit.py`
+**Files:** `krea_generator.py`, `engine/krea_dit.py`
 
 The production denoising path was changed to pass CUDA latent tensors directly between steps.
 
@@ -73,7 +73,7 @@ Large projection matrices are processed in bounded row tiles (128 rows), rather 
 
 ### 2.5 Avoid clearing CUDA and Python caches after every step
 
-**File:** `krea_debug.py`
+**File:** `krea_generator.py`
 
 Removed per-step calls to:
 
@@ -137,12 +137,12 @@ These are user-run measurements, not synthetic estimates.
 |---|---:|
 | 512×288, 6 steps | 6:21 total |
 | 1280×720, 6 steps | 10:04 total |
-| 1280×720, 8 steps | In progress when these notes were written; ETA reported at 12–13 minutes |
+| 1280×720, 8 steps | **13:44 total** |
 | RAM during 1280×720, 8-step run | 10.3 / 15.9 GB |
 
 The VAE decode was also reported as very quick in the full-resolution run. No separate VAE optimization is claimed here.
 
-The 1280×720, 8-step run had not yet produced a confirmed final elapsed time at the time of writing. Do not record its ETA as a completed benchmark.
+The 1280×720, 8-step benchmark subsequently completed in **13 minutes 44 seconds**. This is a confirmed user-run elapsed time, not an ETA.
 
 ## 5. Reusable principles for other low-VRAM DiT projects
 
