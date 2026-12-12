@@ -518,3 +518,22 @@ that convention; it must be cross-checked against Krea's pipeline.
 - Updated the existing shared-projection execution path to accept a real [sequence,12,2560] tensor instead of only synthetic taps. The text encoder now passes its in-memory captured tensor directly into that path; no intermediate tensor files are written.
 - The run still validates all shared projection matrices and executes both learned layerwise blocks, the learned projector, both refiner blocks, and txtmlp. It prints whether the conditioning input is real or synthetic.
 - Pending user-run validation: the complete real-Qwen-to-Krea-conditioning chain. This is not yet an end-to-end image generation test.
+
+
+## Real Qwen conditioning connected to the Krea DiT — 2026-12-12
+
+- The shared-projection diagnostic now returns the actual learned caption
+  conditioning tensor `[1, text_tokens, 6144]` in RAM after checking all 42
+  shared projections, two layerwise fusion blocks, two refiner blocks, and
+  caption projection.
+- After Qwen encoding, `debug_text_encoder.py` explicitly frees the
+  llama.cpp context and model and runs garbage collection before importing
+  the Krea diagnostic. It then passes the real caption tensor into the
+  28-block Krea DiT stack.
+- The DiT diagnostic now accepts variable real text-token counts and builds
+  the combined text/image sequence with the correct text boundary for image
+  RoPE positions and final image-token extraction.
+- This milestone uses eight synthetic latent patch vectors around the real
+  Qwen-derived text sequence. It validates real text-to-DiT integration and
+  all 28 real GGUF blocks, but is not yet full image generation or a real
+  VAE-encoded image test. No intermediate tensors are written to disk.
