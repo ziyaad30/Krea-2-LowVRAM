@@ -731,8 +731,8 @@ def benchmark_shared_projection_execution():
         second_tensor = by_name[second_name]
         w1 = logical_weight(first_tensor)
         w2 = logical_weight(second_tensor)
-        b1_name = first_name[:-6] + "bias"
-        b2_name = second_name[:-6] + "bias"
+        b1_name = first_name.rsplit(".", 1)[0] + ".bias"
+        b2_name = second_name.rsplit(".", 1)[0] + ".bias"
         b1 = torch.tensor(np.array(by_name[b1_name].data, dtype=np.float32, copy=True), device=device)
         b2 = torch.tensor(np.array(by_name[b2_name].data, dtype=np.float32, copy=True), device=device)
         if w1.shape[0] != b1.numel() or w2.shape[0] != b2.numel() or w1.shape[0] != w2.shape[1]:
@@ -741,7 +741,6 @@ def benchmark_shared_projection_execution():
                 f"w2={w2.shape} b2={b2.numel()}"
             )
         x = torch.randn((token_count, w1.shape[1]), device=device, dtype=torch.float32)
-        y = torch.nn.functional.linear(run_tiled(w1, x), torch.from_numpy(w1[:0]).to(device)) if False else None
         # Tile the two actual weight matrices, preserving the connected hidden activation.
         h = run_tiled(w1, x) + b1
         h = torch.nn.functional.silu(h)
