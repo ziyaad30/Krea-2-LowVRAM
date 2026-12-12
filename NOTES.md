@@ -203,3 +203,25 @@ that convention; it must be cross-checked against Krea's pipeline.
 - Output is intentionally compact: GGUF version, selected architecture metadata, tensor count, quantization type counts and byte totals, detected block-index range, largest detected blocks, and eight sample tensor names/shapes/types.
 - Added `gguf>=0.17.0` to requirements. If unavailable in the active PyCharm interpreter, install project requirements in that interpreter.
 - Pending: user-run metadata inspection. Do not infer architecture, block count, or quantization breakdown until actual GGUF output is received.
+
+
+## Krea 2 Qwen Image GGUF block map — 2026-12-12
+
+- User ran the initial read-only GGUF inventory successfully: architecture
+  `qwen_image`, GGUF v3, 432 tensors, payload 6.972 GiB.
+- Quantization payload: Q4_K 201 tensors (5943.4 MiB), Q5_K 63
+  (1189.6 MiB), F32 167 (5.7 MiB), F16 1 (0.8 MiB).
+- Tensor names reveal the block namespace is `blocks.N.*`; the previous
+  generic block-name detector did not recognize it. Sample names include
+  `blocks.0.attn.qknorm.knorm.scale`, `blocks.0.mod.lin`,
+  `blocks.0.postnorm.scale`, and `blocks.0.prenorm.scale`.
+- Updated the existing `debug.py` inspector to group the exact
+  `blocks.N.*` namespace. The next no-argument PyCharm Run reports the
+  exact block count/index continuity, per-block tensor counts and payload
+  sizes, every tensor name/shape/type/size in the first block, categorized
+  attention/normalization/modulation/feed-forward counts for that block,
+  and shared tensors outside the blocks.
+- Inspection remains read-only and metadata-only: no transformer weights
+  are loaded to CUDA and no tensor/latent files are written.
+- This report is an inventory step, not yet a complete architecture
+  implementation or a verified transformer loader.
