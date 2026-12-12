@@ -926,14 +926,17 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
     if cached is None:
         reader = GGUFReader(str(path), mode="r")
         block_map = {}
+        shared = {}
         for tensor in reader.tensors:
             match = re.match(r"^blocks\.(\d+)\.(.+)$", tensor.name)
             if match:
                 block_map.setdefault(int(match.group(1)), {})[match.group(2)] = tensor
+            else:
+                shared[tensor.name] = tensor
         _KREA_DIT_READER_CACHE.clear()
-        _KREA_DIT_READER_CACHE[cache_key] = (reader, block_map)
+        _KREA_DIT_READER_CACHE[cache_key] = (reader, block_map, shared)
     else:
-        reader, block_map = cached
+        reader, block_map, shared = cached
     block_ids = sorted(block_map)
     if block_ids != list(range(28)):
         raise RuntimeError(f"Expected blocks 0..27; found {block_ids}")
@@ -1036,7 +1039,6 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
     cos = torch.tensor(np.concatenate(cos_parts, axis=-1), device=device, dtype=torch.float32)[None, None]
     sin = torch.tensor(np.concatenate(sin_parts, axis=-1), device=device, dtype=torch.float32)[None, None]
     # Exercise the real patch embedding and final image projection around the stack.
-    shared = {t.name: t for t in reader.tensors if not re.match(r"^blocks\\.\\d+\\.", t.name)}
     def shared_tensor(name):
         tensor = shared[name]
         if len(tensor.shape) == 2:
