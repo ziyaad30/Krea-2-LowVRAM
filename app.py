@@ -11,7 +11,7 @@ from pathlib import Path
 
 from flask import Flask, jsonify, render_template, request, send_from_directory
 
-from krea_debug import GenerationCancelled, generate_image
+from krea_generator import GenerationCancelled, generate_image
 
 ROOT = Path(__file__).resolve().parent
 OUTPUTS = ROOT / "outputs"
