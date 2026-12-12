@@ -456,3 +456,33 @@ that convention; it must be cross-checked against Krea's pipeline.
   and source lineage, then implement the multi-layer capture API against
   matching native source. The existing H3 block-24 function must remain
   unchanged and callable.
+
+### Original custom llama.cpp wheel source traced — 2026-12-12
+
+- The active environment reports package version llama-cpp-python 0.3.17,
+  DLL size 2,693,120 bytes, SHA-256
+  fedbddffffee701480f425beec5bdb700bb8f4575e7bb5e1d8b6efeb282aebd7,
+  CUDA architecture 750, and build source
+  file:///C:/Users/User/PycharmProjects/My%20WHL/llama_cpp_python-0.3.17-cp312-cp312-win_amd64.whl.
+- Located the matching public source/build repository:
+  ziyaad30/custom_llama_cpp_python. It contains the exact wheel filename
+  under build_layer24_wheel/ and build_layer24_cuda.bat.
+- The build script identifies the original source checkout as
+  C:\Users\User\PycharmProjects\TTS_Final\llama-cpp-python-layer-test.
+  Its vendor/llama.cpp submodule is pinned in the repository to
+  49bfddeca18e62fa3d39114a23e9fcbdf8a22388.
+- The committed Python backup contains the binding-side API, but the
+  committed tree does not contain the native llama_get_layer_output
+  implementation. The native patch may exist as a local modification in the
+  original checkout; this must be checked before replacing or rebuilding the DLL.
+- Extended debug_text_encoder.py to inspect that exact checkout on the
+  next PyCharm run. It reports the checkout HEAD, dirty status, submodule
+  revision, and compact source-hit locations for the native function.
+- This is source provenance discovery only. No native source has been
+  modified and the installed DLL remains untouched. Preserve the existing
+  block-24 API for H3 while adding multi-layer capture for Krea.
+- Diagnostic update commit: 466ca2d88cfa31b1ae705d0509fa7a0ada257bd0.
+- Next: run debug_text_encoder.py and return only
+  [SOURCE_CHECKOUT] and [SOURCE_HITS]. If the original local checkout
+  contains the patch, extend that exact native source. If not, recover the
+  patch from local build artifacts/history before rebuilding.
