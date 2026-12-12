@@ -10,11 +10,9 @@ import traceback
 from pathlib import Path
 
 import numpy as np
-import torch
 from PIL import Image
 
 from krea_text_encoder import encode_conditioning_isolated
-from engine.krea2_scheduler import build_turbo_schedule, flow_euler_step
 
 
 def _save_image(decoded: torch.Tensor, path: Path, width: int, height: int):
@@ -51,6 +49,9 @@ def main():
     print(f"[CONFIG] size={width}x{height} steps={steps} cfg=0 mu=1.15 seed=42", flush=True)
     started = time.perf_counter()
     qwen_taps = encode_conditioning_isolated(prompt)
+    # Import Torch/CUDA only after the isolated llama.cpp worker has exited.
+    import torch
+    from engine.krea2_scheduler import build_turbo_schedule, flow_euler_step
     from debug import benchmark_shared_projection_execution, benchmark_dit_stack
 
     print(f"[PIPELINE] qwen_taps={qwen_taps.shape} llama_cpp_unloaded=True", flush=True)
