@@ -1389,6 +1389,7 @@ def main():
     parser.add_argument("--shared-dequant", action="store_true", help="Dequantize and validate all shared GGUF tensors sequentially")
     parser.add_argument("--shared-projections", action="store_true", help="Execute shared projections and text conditioning")
     parser.add_argument("--dit-stack", action="store_true", help="Execute all 28 real Krea transformer blocks sequentially")
+    parser.add_argument("--trim-block", type=int, default=7, help="Trim Windows working set every N DiT blocks (default: 7)")
     args = parser.parse_args()
 
     if args.shared_projections:
@@ -1396,7 +1397,7 @@ def main():
         return
 
     if args.dit_stack:
-        benchmark_dit_stack()
+        benchmark_dit_stack(trim_block=args.trim_block)
         return
 
     if args.image is None and not any((args.schema_only, args.gguf_only, args.dtype_only, args.gguf_tensor_bench, args.tiled_bench, args.parallel_dequant, args.block_dequant, args.shared_map, args.shared_dequant)):
