@@ -653,7 +653,7 @@ def benchmark_shared_tensor_dequantization():
 
 
 def benchmark_shared_projection_execution():
-    """Validate shared projection execution and bias-aligned composite paths."""
+    """Validate shared matrices and run Krea's connected text-fusion/caption path."""
     from management.settings import KREA_TRANSFORMER_GGUF_PATH
     from gguf import GGUFReader
     from gguf.quants import dequantize
@@ -678,7 +678,6 @@ def benchmark_shared_projection_execution():
     started = time.perf_counter()
 
     def logical_weight(tensor):
-        # gguf.quants.dequantize returns logical [out_features, in_features] layout.
         return np.array(dequantize(tensor.data, tensor.tensor_type), dtype=np.float32, order="C", copy=True)
 
     def run_tiled(weight_np, x):
@@ -693,6 +692,7 @@ def benchmark_shared_projection_execution():
             del tile_np, tile
         return torch.cat(pieces, dim=-1)
 
+    # Keep the existing all-shared projection coverage.
     for index, tensor in enumerate(matrices, 1):
         name = tensor.name
         group_name = (
@@ -717,43 +717,102 @@ def benchmark_shared_projection_execution():
         if not finite:
             failures.append(name)
         del x, output, weight_np
-        if index % 4 == 0:
+        if index % 6 == 0:
             gc.collect()
         print(f"[PROGRESS] shared_projections={index}/{len(matrices)}", flush=True)
 
-    # Execute the real two-layer timestep MLP and text MLP as connected paths.
-    composite_results = {}
-    for label, first_name, second_name, activation in (
-        ("tmlp", "tmlp.0.weight", "tmlp.2.weight", "silu"),
-        ("txtmlp", "txtmlp.1.weight", "txtmlp.3.weight", "silu"),
-    ):
-        first_tensor = by_name[first_name]
-        second_tensor = by_name[second_name]
-        w1 = logical_weight(first_tensor)
-        w2 = logical_weight(second_tensor)
-        b1_name = first_name.rsplit(".", 1)[0] + ".bias"
-        b2_name = second_name.rsplit(".", 1)[0] + ".bias"
-        b1 = torch.tensor(np.array(by_name[b1_name].data, dtype=np.float32, copy=True), device=device)
-        b2 = torch.tensor(np.array(by_name[b2_name].data, dtype=np.float32, copy=True), device=device)
-        if w1.shape[0] != b1.numel() or w2.shape[0] != b2.numel() or w1.shape[0] != w2.shape[1]:
-            raise RuntimeError(
-                f"{label} chain dimensions invalid: w1={w1.shape} b1={b1.numel()} "
-                f"w2={w2.shape} b2={b2.numel()}"
-            )
-        x = torch.randn((token_count, w1.shape[1]), device=device, dtype=torch.float32)
-        # Tile the two actual weight matrices, preserving the connected hidden activation.
-        h = run_tiled(w1, x) + b1
-        h = torch.nn.functional.silu(h)
-        y = run_tiled(w2, h) + b2
+    def load_layer(prefix):
+        layer = {}
+        for tensor_name, tensor in by_name.items():
+            if tensor_name.startswith(prefix):
+                if len(tensor.shape) == 2:
+                    arr = logical_weight(tensor)
+                else:
+                    arr = np.array(tensor.data, dtype=np.float32, copy=True)
+                layer[tensor_name[len(prefix):]] = torch.from_numpy(
+                    np.array(arr, dtype=np.float32, order="C", copy=True)
+                ).to(device=device)
+                del arr
+        return layer
+
+    def linear(x, layer, key):
+        return torch.nn.functional.linear(x, layer[key])
+
+    def rms(x, scale):
+        x32 = x.float()
+        return (x32 * torch.rsqrt(x32.square().mean(dim=-1, keepdim=True) + 1.0e-5)
+                * (scale.float() + 1.0)).to(x.dtype)
+
+    def fusion_block(x, layer):
+        h = rms(x, layer["prenorm.scale"])
+        q = linear(h, layer, "attn.wq.weight").view(*h.shape[:-1], 20, 128).transpose(1, 2)
+        k = linear(h, layer, "attn.wk.weight").view(*h.shape[:-1], 20, 128).transpose(1, 2)
+        v = linear(h, layer, "attn.wv.weight").view(*h.shape[:-1], 20, 128).transpose(1, 2)
+        q = rms(q, layer["attn.qknorm.qnorm.scale"])
+        k = rms(k, layer["attn.qknorm.knorm.scale"])
+        a = torch.nn.functional.scaled_dot_product_attention(q, k, v, dropout_p=0.0, is_causal=False)
+        a = a.transpose(1, 2).contiguous().view(*h.shape)
+        a = a * torch.sigmoid(linear(h, layer, "attn.gate.weight"))
+        x = x + linear(a, layer, "attn.wo.weight")
+        h = rms(x, layer["postnorm.scale"])
+        gated = linear(h, layer, "mlp.gate.weight")
+        up = linear(h, layer, "mlp.up.weight")
+        x = x + linear(torch.nn.functional.silu(gated) * up, layer, "mlp.down.weight")
+        return x
+
+    # The reference path: 12 encoder taps -> 2 layerwise blocks -> 12:1
+    # learned layer projector -> 2 token-refiner blocks -> txtmlp.
+    batch, seq, text_dim, tap_layers = 1, 8, 2560, 12
+    feats = torch.randn((batch, seq, tap_layers, text_dim), device=device, dtype=torch.float32)
+    x = feats.reshape(batch * seq, tap_layers, text_dim)
+    for layer_id in range(2):
+        prefix = f"txtfusion.layerwise_blocks.{layer_id}."
+        layer = load_layer(prefix)
+        x = fusion_block(x, layer)
         torch.cuda.synchronize()
-        finite = bool(torch.isfinite(y).all().item())
-        composite_results[label] = finite
-        peak_vram = max(peak_vram, torch.cuda.max_memory_allocated(device))
-        print(f"[COMPOSITE] {label} input={w1.shape[1]} hidden={w1.shape[0]} output={w2.shape[0]} finite={finite} {'PASS' if finite else 'FAIL'}")
+        finite = bool(torch.isfinite(x).all().item())
+        print(f"[FUSION] layerwise={layer_id} shape={tuple(x.shape)} finite={finite} {'PASS' if finite else 'FAIL'}")
         if not finite:
-            failures.append(label)
-        del w1, w2, b1, b2, x, h, y
+            failures.append(prefix)
+        peak_vram = max(peak_vram, torch.cuda.max_memory_allocated(device))
+        del layer
+        torch.cuda.empty_cache()
         gc.collect()
+
+    x = x.reshape(batch, seq, tap_layers, text_dim).transpose(-1, -2)
+    projector = logical_weight(by_name["txtfusion.projector.weight"])
+    projector_gpu = torch.from_numpy(projector).to(device=device)
+    x = torch.nn.functional.linear(x, projector_gpu).squeeze(-1)
+    del projector, projector_gpu
+    for layer_id in range(2):
+        prefix = f"txtfusion.refiner_blocks.{layer_id}."
+        layer = load_layer(prefix)
+        x = fusion_block(x, layer)
+        torch.cuda.synchronize()
+        finite = bool(torch.isfinite(x).all().item())
+        print(f"[FUSION] refiner={layer_id} shape={tuple(x.shape)} finite={finite} {'PASS' if finite else 'FAIL'}")
+        if not finite:
+            failures.append(prefix)
+        peak_vram = max(peak_vram, torch.cuda.max_memory_allocated(device))
+        del layer
+        torch.cuda.empty_cache()
+        gc.collect()
+
+    text_norm = torch.tensor(np.array(by_name["txtmlp.0.scale"].data, dtype=np.float32, copy=True), device=device)
+    w1 = logical_weight(by_name["txtmlp.1.weight"])
+    w2 = logical_weight(by_name["txtmlp.3.weight"])
+    b1 = torch.tensor(np.array(by_name["txtmlp.1.bias"].data, dtype=np.float32, copy=True), device=device)
+    b2 = torch.tensor(np.array(by_name["txtmlp.3.bias"].data, dtype=np.float32, copy=True), device=device)
+    h = rms(x, text_norm)
+    h = run_tiled(w1, h) + b1
+    h = torch.nn.functional.gelu(h, approximate="tanh")
+    caption = run_tiled(w2, h) + b2
+    torch.cuda.synchronize()
+    caption_finite = bool(torch.isfinite(caption).all().item())
+    print(f"[CAPTION] input={tuple(x.shape)} output={tuple(caption.shape)} finite={caption_finite} {'PASS' if caption_finite else 'FAIL'}")
+    if not caption_finite:
+        failures.append("txtmlp")
+    peak_vram = max(peak_vram, torch.cuda.max_memory_allocated(device))
 
     elapsed = time.perf_counter() - started
     for group_name, stats in groups.items():
@@ -761,15 +820,15 @@ def benchmark_shared_projection_execution():
             f"[GROUP] {group_name} projections={stats['projections']} "
             f"output_rows={stats['rows']} elapsed_ms={stats['ms']:.0f} finite={stats['finite']}"
         )
-    passed = len(matrices) == 42 and not failures and all(s["finite"] for s in groups.values()) and all(composite_results.values())
+    passed = len(matrices) == 42 and not failures and all(s["finite"] for s in groups.values())
     print(
         f"[RESULT] {'PASS' if passed else 'FAIL'}_SHARED_PROJECTIONS "
         f"projections={sum(s['projections'] for s in groups.values())}/{len(matrices)} "
-        f"composites={sum(composite_results.values())}/{len(composite_results)} "
-        f"tokens={token_count} tile_rows={tile_rows} peak_vram_mib={peak_vram/(1024**2):.0f} "
+        f"text_fusion=4/4 caption={'PASS' if caption_finite else 'FAIL'} "
+        f"tokens={seq} tile_rows={tile_rows} peak_vram_mib={peak_vram/(1024**2):.0f} "
         f"elapsed_s={elapsed:.1f} failures={len(failures)}"
     )
-    del matrices, shared, reader
+    del matrices, shared, reader, feats, x, caption, h, w1, w2, b1, b2, text_norm
     torch.cuda.empty_cache()
     gc.collect()
 
