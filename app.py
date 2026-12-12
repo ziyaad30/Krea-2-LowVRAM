@@ -149,6 +149,10 @@ def start_generation():
         return jsonify({"error": "Seed must be -1 (random) or a non-negative integer."}), 400
     if not isinstance(use_mystic_lora, bool):
         return jsonify({"error": "Mystic LoRA selection must be true or false."}), 400
+    if use_mystic_lora:
+        from management.settings import MYSTIC_LORA_PATH
+        if not Path(MYSTIC_LORA_PATH).is_file():
+            return jsonify({"error": f"Mystic LoRA file not found: {MYSTIC_LORA_PATH}"}), 400
     if width <= 0 or height <= 0 or width % 16 or height % 16:
         return jsonify({"error": "Width and height must be positive multiples of 16."}), 400
     if (width // 8) % 2 or (height // 8) % 2:
