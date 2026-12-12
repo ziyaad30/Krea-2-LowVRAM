@@ -576,7 +576,7 @@ def benchmark_block_dequantization():
     reader = GGUFReader(str(path), mode="r")
     block_map = {}
     for tensor in reader.tensors:
-        match = re.match(r"^blocks\\.(\\d+)\\.", tensor.name)
+        match = re.match(r"^blocks\.(\d+)\.", tensor.name)
         if match:
             block_map.setdefault(int(match.group(1)), []).append(tensor)
     block_ids = sorted(block_map)
