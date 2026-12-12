@@ -849,8 +849,8 @@ def benchmark_shared_projection_execution(conditioning_input=None):
     return caption_result
 
 
-def benchmark_dit_stack(text_conditioning=None, image_latents=None):
-    """Run all 28 Krea blocks with real Qwen text and optional normalized VAE latents."""
+def benchmark_dit_stack(text_conditioning=None, latent_input=None):
+    """Run all 28 Krea blocks with real Qwen text and a supplied T2I noise latent."""
     from management.settings import KREA_TRANSFORMER_GGUF_PATH
     from gguf import GGUFReader
     from gguf.quants import dequantize
@@ -887,8 +887,8 @@ def benchmark_dit_stack(text_conditioning=None, image_latents=None):
     gc.collect()
     torch.cuda.reset_peak_memory_stats(device)
 
-    # Real caption tokens precede either a real VAE latent patch grid or a
-    # compact synthetic 2x4 grid used by the earlier text-to-DiT smoke test.
+    # Real caption tokens precede the T2I noise latent patch grid. The compact
+    # synthetic 2x4 fallback remains for isolated architecture smoke tests.
     if text_conditioning is None:
         text_tokens = torch.randn((1, 8, 6144), device=device, dtype=torch.float32) * 0.02
         text_count = 8
@@ -903,19 +903,19 @@ def benchmark_dit_stack(text_conditioning=None, image_latents=None):
         text_tokens = torch.from_numpy(np.ascontiguousarray(text_array)).to(device=device)
         text_kind = "real_qwen3vl"
 
-    if image_latents is None:
+    if latent_input is None:
         patch_grid_h, patch_grid_w = 2, 4
         image_count = patch_grid_h * patch_grid_w
         patch_input = torch.randn((1, image_count, 64), device=device, dtype=torch.float32) * 0.02
         image_kind = "synthetic"
     else:
-        latent_array = np.asarray(image_latents, dtype=np.float32)
+        latent_array = np.asarray(latent_input, dtype=np.float32)
         if latent_array.ndim != 5 or latent_array.shape[:3] != (1, 16, 1):
             raise ValueError(
-                f"Expected normalized VAE latents [1,16,1,H,W], got {latent_array.shape}"
+                f"Expected T2I latent input [1,16,1,H,W], got {latent_array.shape}"
             )
         if not np.isfinite(latent_array).all():
-            raise ValueError("VAE latent input contains NaN or Inf")
+            raise ValueError("T2I latent input contains NaN or Inf")
         latent_h, latent_w = int(latent_array.shape[-2]), int(latent_array.shape[-1])
         if latent_h % 2 or latent_w % 2:
             raise ValueError(
@@ -939,9 +939,9 @@ def benchmark_dit_stack(text_conditioning=None, image_latents=None):
         )
         patch_error = float((patch_roundtrip - latent_2d).abs().max().item())
         if patch_error != 0.0:
-            raise RuntimeError(f"VAE patchify/unpatchify roundtrip mismatch: {patch_error}")
+            raise RuntimeError(f"T2I patchify/unpatchify roundtrip mismatch: {patch_error}")
         del latent_2d, patch_roundtrip
-        image_kind = "real_qwen_vae"
+        image_kind = "t2i_noise"
 
     seq = text_count + image_count
     positions = np.zeros((seq, 3), dtype=np.float64)
