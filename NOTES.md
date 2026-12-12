@@ -605,3 +605,11 @@ that convention; it must be cross-checked against Krea's pipeline.
   latent normalization, decode with the already-validated FP32 Qwen VAE,
   and save the final PNG. Do not claim image generation until that full
   path has been run successfully.
+
+## Maximum supported T2I resolution — required milestone
+
+- Determine the largest reliable text-to-image output dimensions supported by the user's actual system: GTX 1650 4 GB VRAM, 16 GB system RAM, and the current Windows/PyTorch environment.
+- Do not infer the maximum from the 256x256 diagnostic or estimate it from parameter counts. Measure it with the complete sampler plus VAE decode, including peak VRAM/RAM and whether Windows remains responsive.
+- Increase resolution progressively using valid model dimensions, recording the largest successful size and the first failing size. Keep the test configurable and avoid writing intermediate latents or debug tensors to disk; only the final test image may be saved.
+- This benchmark is part of completion, not an optional later optimization.
+
