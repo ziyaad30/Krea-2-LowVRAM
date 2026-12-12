@@ -20,3 +20,8 @@
 .cancel-btn:hover{background:#493027}
 .cancel-btn:disabled{opacity:.55;cursor:wait}
 .cancel-btn[hidden]{display:none!important}
+
+
+.lora-line{margin-top:14px}
+.lora-toggle{display:flex;align-items:center;gap:8px;color:var(--acid)!important;cursor:pointer;font:9px 'DM Mono',monospace!important}
+.lora-toggle input{width:14px;height:14px;margin:0;accent-color:var(--acid);cursor:pointer}
