@@ -25,13 +25,16 @@ def _save_image(decoded, path: Path, width: int, height: int):
     image.save(path)
 
 
-def generate_image(prompt: str, steps: int = 8, width: int = 256, height: int = 256, progress=None):
+def generate_image(prompt: str, steps: int = 8, width: int = 256, height: int = 256, trim_block: int = 7, progress=None):
     prompt = prompt.strip()
     if not prompt:
         raise ValueError("Prompt cannot be empty")
     if isinstance(steps, bool) or int(steps) <= 0:
         raise ValueError("Steps must be a positive integer")
     steps = int(steps)
+    if isinstance(trim_block, bool) or int(trim_block) <= 0:
+        raise ValueError("Trim block interval must be a positive integer")
+    trim_block = int(trim_block)
     width, height = int(width), int(height)
     def report(stage, message, **extra):
         if progress:
@@ -71,7 +74,7 @@ def generate_image(prompt: str, steps: int = 8, width: int = 256, height: int = 
         step_started = time.perf_counter()
         latent_array = np.ascontiguousarray(latents.detach().cpu().numpy())
         velocity_array = benchmark_dit_stack(
-            caption, latent_array, timestep_value=timestep_value
+            caption, latent_array, timestep_value=timestep_value, trim_block=trim_block
         )
         velocity = torch.from_numpy(velocity_array).to(device=device, dtype=torch.float32)
         latents = flow_euler_step(
