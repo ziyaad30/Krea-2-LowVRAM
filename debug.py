@@ -896,6 +896,63 @@ def benchmark_dit_stack():
             array = np.array(tensor.data, dtype=np.float32, order="C", copy=True)
         return torch.from_numpy(array).to(device=device)
 
+    def shared_cpu_tensor(name):
+        tensor = shared[name]
+        if len(tensor.shape) == 2:
+            array = np.asarray(dequantize(tensor.data, tensor.tensor_type), dtype=np.float32, order="C")
+        else:
+            array = np.asarray(tensor.data, dtype=np.float32, order="C")
+        if not array.flags.writeable:
+            array = array.copy()
+        return torch.from_numpy(array)
+
+    # Real Krea timestep path: cos-first sinusoid -> tmlp -> GELU(tanh)
+    # -> tproj GELU(tanh) -> 6 modulation vectors for every DiT block.
+    timestep_started = time.perf_counter()
+    timestep = torch.tensor([0.5], dtype=torch.float32)
+    half = 128
+    frequencies = torch.exp(
+        -math.log(1.0e4) * torch.arange(half, dtype=torch.float32) / half
+    )
+    angles = (timestep * 1.0e3)[:, None, None] * frequencies[None, None, :]
+    timestep_sinusoid = torch.cat((torch.cos(angles), torch.sin(angles)), dim=-1)
+
+    tmlp0_weight = shared_cpu_tensor("tmlp.0.weight")
+    tmlp0_bias = shared_cpu_tensor("tmlp.0.bias")
+    t_hidden = torch.nn.functional.linear(timestep_sinusoid, tmlp0_weight, tmlp0_bias)
+    del tmlp0_weight, tmlp0_bias, timestep_sinusoid, angles, frequencies
+
+    tmlp2_weight = shared_cpu_tensor("tmlp.2.weight")
+    tmlp2_bias = shared_cpu_tensor("tmlp.2.bias")
+    t_embedding_cpu = torch.nn.functional.linear(
+        torch.nn.functional.gelu(t_hidden, approximate="tanh"),
+        tmlp2_weight, tmlp2_bias,
+    )
+    del t_hidden, tmlp2_weight, tmlp2_bias
+
+    tproj_weight = shared_cpu_tensor("tproj.1.weight")
+    tproj_bias = shared_cpu_tensor("tproj.1.bias")
+    tvec_cpu = torch.nn.functional.linear(
+        torch.nn.functional.gelu(t_embedding_cpu, approximate="tanh"),
+        tproj_weight, tproj_bias,
+    )
+    del tproj_weight, tproj_bias
+    timestep_embedding = t_embedding_cpu[:, 0, :].to(device=device)
+    tvec = tvec_cpu.to(device=device)
+    del t_embedding_cpu, tvec_cpu
+    if tuple(timestep_embedding.shape) != (1, 6144) or tuple(tvec.shape) != (1, 1, 36864):
+        raise RuntimeError(
+            f"Timestep output shapes embedding={tuple(timestep_embedding.shape)} "
+            f"modulation={tuple(tvec.shape)}"
+        )
+    if not bool(torch.isfinite(timestep_embedding).all() and torch.isfinite(tvec).all()):
+        raise RuntimeError("Real timestep path produced non-finite values.")
+    print(
+        f"[TIMESTEP] t=0.5 embedding={tuple(timestep_embedding.shape)} "
+        f"modulation={tuple(tvec.shape)} elapsed_ms={(time.perf_counter()-timestep_started)*1000:.0f} finite=True PASS",
+        flush=True,
+    )
+
     first_weight = shared_tensor("first.weight")
     first_bias = shared_tensor("first.bias")
     last_weight = shared_tensor("last.linear.weight")
@@ -906,8 +963,6 @@ def benchmark_dit_stack():
     image_tokens = torch.nn.functional.linear(patch_input, first_weight, first_bias)
     text_tokens = torch.randn((1, 8, 6144), device=device, dtype=torch.float32) * 0.02
     x = torch.cat((text_tokens, image_tokens), dim=1)
-    timestep_embedding = torch.randn((1, 6144), device=device, dtype=torch.float32) * 0.01
-    tvec = torch.randn((1, 1, 36864), device=device, dtype=torch.float32) * 0.01
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     psapi = ctypes.WinDLL("psapi")
