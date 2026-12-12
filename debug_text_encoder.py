@@ -87,6 +87,28 @@ def _describe_layer_api(binding):
     )
 
 
+
+def _print_native_build_location(binding):
+    import os
+    import llama_cpp
+    module_path = getattr(binding, "__file__", None) or getattr(llama_cpp, "__file__", None)
+    native_path = None
+    for owner in (binding, llama_cpp):
+        for attr in ("_lib", "lib", "llama_cpp"):
+            obj = getattr(owner, attr, None)
+            name = getattr(obj, "_name", None)
+            if name:
+                native_path = name
+                break
+        if native_path:
+            break
+    print(
+        f"[NATIVE] python_module={os.path.abspath(module_path) if module_path else 'unknown'} "
+        f"library={os.path.abspath(native_path) if native_path and os.path.exists(native_path) else native_path or 'not_exposed'}",
+        flush=True,
+    )
+
+
 def _api_names():
     names = set(dir(llama_cpp))
     try:
@@ -188,6 +210,7 @@ def run():
     _disable_llama_cpp_logging()
     binding, candidates = _api_names()
     _describe_layer_api(binding)
+    _print_native_build_location(binding)
     print(f"[API] layer_output_candidates={','.join(candidates[:20]) or 'none'}", flush=True)
 
     model = vocab = ctx = None
