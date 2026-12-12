@@ -131,6 +131,7 @@ def generate_image(prompt: str, steps: int = 8, width: int = 256, height: int = 
     with torch.inference_mode():
         raw_latents = denormalize_from_transformer(latents.to(device=vae_device, dtype=vae_dtype))
         decoded = decode_latents(vae, raw_latents)
+    check_cancel()
     if tuple(decoded.shape[-2:]) != (height, width):
         raise RuntimeError(
             f"VAE decoded {tuple(decoded.shape[-2:])}, expected {(height, width)}"
