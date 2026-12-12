@@ -303,12 +303,107 @@ def benchmark_transformer_dtypes():
     print(f"[SUMMARY] fp16_faster_cases={faster}/{len(cases) * len(token_counts)}")
     print("[RESULT] PASS_DTYPE_BENCHMARK (synthetic projection GEMMs; no model weights loaded; no files written)")
 
+
+def benchmark_real_gguf_tensors():
+    """Dequantize one real Q5_K and one real Q4_K projection, then benchmark CUDA compute."""
+    if not torch.cuda.is_available():
+        raise RuntimeError("This benchmark requires CUDA.")
+    from management.settings import KREA_TRANSFORMER_GGUF_PATH
+    from gguf import GGUFReader
+    from gguf.quants import dequantize
+
+    path = Path(KREA_TRANSFORMER_GGUF_PATH)
+    if not path.is_file():
+        raise FileNotFoundError(f"Krea transformer GGUF not found: {path}")
+
+    process = psutil.Process(os.getpid())
+    device = torch.device("cuda")
+    print("[START] Krea real GGUF tensor dequantization + CUDA benchmark")
+    print(f"[FILE] {path.name} size_gib={path.stat().st_size / (1024 ** 3):.3f}")
+    print(f"[GPU] {torch.cuda.get_device_name(0)} capability={torch.cuda.get_device_capability(0)} vram_mib={torch.cuda.get_device_properties(0).total_memory / (1024 ** 2):.0f}")
+    print(f"[ENV] torch={torch.__version__} cuda={torch.version.cuda} tf32_matmul={torch.backends.cuda.matmul.allow_tf32}")
+    print("[NOTE] Reads and dequantizes one real GGUF projection at a time; no model-wide load and no files written.")
+
+    reader = GGUFReader(str(path), mode="r")
+    q5 = next((t for t in reader.tensors if t.name == "blocks.0.attn.wo.weight" and t.tensor_type.name == "Q5_K"), None)
+    if q5 is None:
+        q5 = next((t for t in reader.tensors if t.name.startswith("blocks.") and t.tensor_type.name == "Q5_K" and len(t.shape) == 2), None)
+    q4 = next((t for t in reader.tensors if t.name.startswith("blocks.") and t.tensor_type.name == "Q4_K" and len(t.shape) == 2 and min(int(v) for v in t.shape) >= 1024), None)
+    selected = [t for t in (q5, q4) if t is not None]
+    if len(selected) != 2:
+        raise RuntimeError(f"Could not find both representative Q5_K and Q4_K block matrices (Q5_K={q5 is not None}, Q4_K={q4 is not None}).")
+
+    all_results = []
+    for tensor in selected:
+        print(f"[TENSOR] {tensor.name} quant={tensor.tensor_type.name} gguf_shape={tuple(int(v) for v in tensor.shape)} quant_bytes_mib={tensor.n_bytes / (1024 ** 2):.1f}")
+        ram_before = process.memory_info().rss / (1024 ** 2)
+        started = time.perf_counter()
+        matrix = dequantize(tensor.data, tensor.tensor_type)
+        dequant_seconds = time.perf_counter() - started
+        if matrix.ndim != 2 or not np.isfinite(matrix).all():
+            raise RuntimeError(f"Dequantized tensor is invalid: shape={matrix.shape}")
+        matrix = np.ascontiguousarray(matrix, dtype=np.float32)
+        weight_cpu = torch.from_numpy(matrix)
+        print(f"[DEQUANT] shape={tuple(matrix.shape)} dtype={matrix.dtype} bytes_mib={matrix.nbytes / (1024 ** 2):.1f} time_s={dequant_seconds:.3f} finite=True ram_delta_mib={process.memory_info().rss / (1024 ** 2) - ram_before:.1f}")
+
+        token_results = {}
+        for tokens in (64, 256):
+            x_cpu = torch.randn((tokens, weight_cpu.shape[1]), dtype=torch.float32)
+            outputs = {}
+            for dtype_name, dtype in (("fp32", torch.float32), ("fp16", torch.float16)):
+                torch.cuda.empty_cache()
+                torch.cuda.reset_peak_memory_stats()
+                started = time.perf_counter()
+                weight_gpu = weight_cpu.to(device=device, dtype=dtype)
+                x_gpu = x_cpu.to(device=device, dtype=dtype)
+                torch.cuda.synchronize()
+                transfer_ms = (time.perf_counter() - started) * 1000.0
+
+                for _ in range(5):
+                    output = torch.nn.functional.linear(x_gpu, weight_gpu)
+                torch.cuda.synchronize()
+                samples = []
+                for _repeat in range(5):
+                    start_event = torch.cuda.Event(enable_timing=True)
+                    end_event = torch.cuda.Event(enable_timing=True)
+                    start_event.record()
+                    for _iteration in range(5):
+                        output = torch.nn.functional.linear(x_gpu, weight_gpu)
+                    end_event.record()
+                    end_event.synchronize()
+                    samples.append(start_event.elapsed_time(end_event) / 5.0)
+
+                if not torch.isfinite(output).all().item():
+                    raise RuntimeError(f"{dtype_name} produced non-finite output for {tensor.name}")
+                outputs[dtype_name] = output.float().cpu()
+                peak_mib = torch.cuda.max_memory_allocated() / (1024 ** 2)
+                median_ms = float(np.median(samples))
+                print(f"[RUN] tokens={tokens} dtype={dtype_name} transfer_ms={transfer_ms:.2f} gemm_median_ms={median_ms:.3f} peak_allocated_mib={peak_mib:.1f}")
+                token_results[dtype_name] = median_ms
+                del output, weight_gpu, x_gpu
+                torch.cuda.empty_cache()
+
+            error = (outputs["fp16"] - outputs["fp32"]).abs()
+            print(f"[COMPARE] tokens={tokens} fp16_vs_fp32_max_abs={error.max().item():.6g} mean_abs={error.mean().item():.6g} fp32_over_fp16_time={token_results['fp16'] / token_results['fp32']:.3f}x")
+            all_results.append((tensor.name, tokens, token_results["fp32"], token_results["fp16"]))
+            del x_cpu, outputs, error
+
+        del weight_cpu, matrix
+        torch.cuda.empty_cache()
+
+    del reader
+    fp16_faster = sum(1 for _, _, fp32_ms, fp16_ms in all_results if fp16_ms < fp32_ms)
+    print(f"[SUMMARY] fp16_faster_cases={fp16_faster}/{len(all_results)}")
+    print("[RESULT] PASS_REAL_GGUF_TENSOR_BENCH (two actual quantized tensors; one-at-a-time dequantization; no files written)")
+
 def main():
-    parser = argparse.ArgumentParser(description="Krea 2 diagnostics and transformer dtype benchmark")
+    parser = argparse.ArgumentParser(description="Krea 2 diagnostics and transformer benchmarks")
     parser.add_argument("--image", type=Path, help="Input image; opens a picker if omitted")
     parser.add_argument("--schema-only", action="store_true", help="Run metadata-only checkpoint schema audit")
     parser.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
     parser.add_argument("--gguf-only", action="store_true", help="Run metadata-only GGUF inventory")
+    parser.add_argument("--dtype-only", action="store_true", help="Run synthetic FP16 versus FP32 CUDA GEMMs")
+    parser.add_argument("--gguf-tensor-bench", action="store_true", help="Dequantize and benchmark real Q4_K/Q5_K GGUF projections")
     args = parser.parse_args()
 
     if args.schema_only:
@@ -319,8 +414,12 @@ def main():
         inspect_transformer_gguf()
         return
 
-    if args.image is None:
+    if args.dtype_only:
         benchmark_transformer_dtypes()
+        return
+
+    if args.gguf_tensor_bench or args.image is None:
+        benchmark_real_gguf_tensors()
         return
 
     image_path = args.image
