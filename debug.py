@@ -609,14 +609,17 @@ def benchmark_block_dequantization():
         for tensor in tensors:
             raw = tensor.data
             # Dequantize one output-row tile, execute it, then release it.
-            out_rows = int(tensor.shape[0])
-            in_features = int(tensor.shape[1])
-            x = torch.randn((256, in_features), device=device, dtype=torch.float32)
+            out_rows = int(raw.shape[0])
+            x = None
             for row_start in range(0, out_rows, tile_rows):
                 row_stop = min(row_start + tile_rows, out_rows)
                 t0 = time.perf_counter()
-                tile_np = dequantize(raw[row_start:row_stop], tensor.tensor_type)
-                tile_np = np.ascontiguousarray(tile_np, dtype=np.float32)
+                tile_np = np.ascontiguousarray(
+                    dequantize(raw[row_start:row_stop], tensor.tensor_type),
+                    dtype=np.float32,
+                )
+                if x is None:
+                    x = torch.randn((256, int(tile_np.shape[1])), device=device, dtype=torch.float32)
                 tile_cpu = torch.from_numpy(tile_np)
                 tile_gpu = tile_cpu.to(device=device)
                 output = torch.nn.functional.linear(x, tile_gpu)
