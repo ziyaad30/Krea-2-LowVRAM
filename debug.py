@@ -571,7 +571,7 @@ def inspect_shared_tensor_map():
         raise FileNotFoundError(f"Krea transformer GGUF not found: {path}")
 
     reader = GGUFReader(str(path), mode="r")
-    shared = [t for t in reader.tensors if not re.match(r"^blocks\\.\\d+\\.", t.name)]
+    shared = [t for t in reader.tensors if not re.match(r"^blocks\.\d+\.", t.name)]
     groups = {}
     for tensor in shared:
         prefix = tensor.name.split(".", 1)[0]
