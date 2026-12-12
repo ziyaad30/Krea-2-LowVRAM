@@ -55,15 +55,17 @@ def choose_image() -> Path:
     raise SystemExit("No image selected. Run again with --image <path>.")
 
 
-def tensor_from_image(path: Path, device: torch.device, dtype: torch.dtype):
+def tensor_from_image(path: Path, device: torch.device, dtype: torch.dtype, multiple: int = 8):
     image = Image.open(path).convert("RGB")
     original_size = image.size
     width, height = image.size
 
     # Qwen-Image VAE spatial compression is 8x. Pad right/bottom (no crop)
     # so the original pixels remain intact, then crop the decoded result back.
-    pad_w = (-width) % 8
-    pad_h = (-height) % 8
+    if multiple <= 0:
+        raise ValueError(f\"Padding multiple must be positive, got {multiple}\")
+    pad_w = (-width) % multiple
+    pad_h = (-height) % multiple
     if pad_w or pad_h:
         canvas = Image.new("RGB", (width + pad_w, height + pad_h))
         canvas.paste(image, (0, 0))
@@ -885,8 +887,8 @@ def benchmark_dit_stack(text_conditioning=None):
     gc.collect()
     torch.cuda.reset_peak_memory_stats(device)
 
-    # Real caption tokens precede eight image patches. Only the patch payload
-    # remains synthetic in this milestone; text features come from Qwen3-VL.
+    # Real caption tokens precede either a real VAE latent patch grid or a
+    # compact synthetic 2x4 grid used by the earlier text-to-DiT smoke test.
     if text_conditioning is None:
         text_tokens = torch.randn((1, 8, 6144), device=device, dtype=torch.float32) * 0.02
         text_count = 8
@@ -900,13 +902,60 @@ def benchmark_dit_stack(text_conditioning=None):
         text_count = int(text_array.shape[1])
         text_tokens = torch.from_numpy(np.ascontiguousarray(text_array)).to(device=device)
         text_kind = "real_qwen3vl"
-    image_count = 8
+
+    if image_latents is None:
+        patch_grid_h, patch_grid_w = 2, 4
+        image_count = patch_grid_h * patch_grid_w
+        patch_input = torch.randn((1, image_count, 64), device=device, dtype=torch.float32) * 0.02
+        image_kind = "synthetic"
+    else:
+        latent_array = np.asarray(image_latents, dtype=np.float32)
+        if latent_array.ndim != 5 or latent_array.shape[:3] != (1, 16, 1):
+            raise ValueError(
+                f"Expected normalized VAE latents [1,16,1,H,W], got {latent_array.shape}"
+            )
+        if not np.isfinite(latent_array).all():
+            raise ValueError("VAE latent input contains NaN or Inf")
+        latent_h, latent_w = int(latent_array.shape[-2]), int(latent_array.shape[-1])
+        if latent_h % 2 or latent_w % 2:
+            raise ValueError(
+                f"VAE latent grid must be divisible by patch size 2, got {latent_h}x{latent_w}"
+            )
+        patch_grid_h, patch_grid_w = latent_h // 2, latent_w // 2
+        image_count = patch_grid_h * patch_grid_w
+        latent_2d = torch.from_numpy(np.ascontiguousarray(latent_array[:, :, 0])).to(device=device)
+        patch_input = (
+            latent_2d.reshape(1, 16, patch_grid_h, 2, patch_grid_w, 2)
+            .permute(0, 2, 4, 1, 3, 5)
+            .contiguous()
+            .reshape(1, image_count, 64)
+        )
+        # Exact inverse check protects channel/patch ordering before model execution.
+        patch_roundtrip = (
+            patch_input.reshape(1, patch_grid_h, patch_grid_w, 16, 2, 2)
+            .permute(0, 3, 1, 4, 2, 5)
+            .contiguous()
+            .reshape(1, 16, latent_h, latent_w)
+        )
+        patch_error = float((patch_roundtrip - latent_2d).abs().max().item())
+        if patch_error != 0.0:
+            raise RuntimeError(f"VAE patchify/unpatchify roundtrip mismatch: {patch_error}")
+        del latent_2d, patch_roundtrip
+        image_kind = "real_qwen_vae"
+
     seq = text_count + image_count
     positions = np.zeros((seq, 3), dtype=np.float64)
-    gh, gw = np.meshgrid(np.arange(2), np.arange(4), indexing="ij")
+    gh, gw = np.meshgrid(
+        np.arange(patch_grid_h), np.arange(patch_grid_w), indexing="ij"
+    )
     positions[text_count:, 1] = gh.reshape(-1)
     positions[text_count:, 2] = gw.reshape(-1)
-    print(f"[DIT_INPUT] text_kind={text_kind} text_tokens={text_count} image_tokens={image_count} seq={seq}", flush=True)
+    print(
+        f"[DIT_INPUT] text_kind={text_kind} image_kind={image_kind} "
+        f"text_tokens={text_count} image_tokens={image_count} "
+        f"patch_grid={patch_grid_h}x{patch_grid_w} seq={seq}",
+        flush=True,
+    )
     cos_parts, sin_parts = [], []
     for axis, dim in enumerate((32, 48, 48)):
         freq = 1.0 / (1000.0 ** (np.arange(0, dim, 2, dtype=np.float64) / dim))
@@ -988,7 +1037,6 @@ def benchmark_dit_stack(text_conditioning=None):
     last_bias = shared_tensor("last.linear.bias")
     last_norm = shared_tensor("last.norm.scale")
     last_mod = shared_tensor("last.modulation.lin")
-    patch_input = torch.randn((1, 8, 64), device=device, dtype=torch.float32) * 0.02
     image_tokens = torch.nn.functional.linear(patch_input, first_weight, first_bias)
     x = torch.cat((text_tokens, image_tokens), dim=1)
 
@@ -1102,19 +1150,27 @@ def benchmark_dit_stack(text_conditioning=None):
         )
         final_normed = (1.0 + final_scale.view(1, 1, -1)) * (final_normed * (last_norm.float() + 1.0)) + final_shift.view(1, 1, -1)
         image_patches = torch.nn.functional.linear(final_normed, last_weight, last_bias)
-        finite = bool(torch.isfinite(image_patches).all().item())
+        # Convert the 64 output channels back to a 2x2x16 latent patch grid.
+        predicted_latents = (
+            image_patches.reshape(1, patch_grid_h, patch_grid_w, 16, 2, 2)
+            .permute(0, 3, 1, 4, 2, 5)
+            .contiguous()
+            .reshape(1, 16, 1, patch_grid_h * 2, patch_grid_w * 2)
+        )
+        finite = bool(torch.isfinite(image_patches).all().item() and torch.isfinite(predicted_latents).all().item())
         peak_vram = torch.cuda.max_memory_allocated(device) / (1024 ** 2)
         elapsed = time.perf_counter() - started
         print(
             f"[RESULT] {'PASS' if finite and not failures else 'FAIL'}_FULL_DIT_STACK "
-            f"blocks=28/28 patch_input={tuple(patch_input.shape)} image_tokens={tuple(image_tokens.shape)} "
-            f"patch_output={tuple(image_patches.shape)} heads=48 kv_heads=12 "
+            f"blocks=28/28 image_kind={image_kind} patch_input={tuple(patch_input.shape)} "
+            f"image_tokens={tuple(image_tokens.shape)} patch_output={tuple(image_patches.shape)} "
+            f"predicted_latents={tuple(predicted_latents.shape)} heads=48 kv_heads=12 "
             f"load_s={total_load_ms/1000:.1f} forward_s={total_forward_ms/1000:.1f} "
             f"elapsed_s={elapsed:.1f} peak_vram_mib={peak_vram:.0f} "
             f"peak_ram_mib={peak_ram/(1024**2):.0f} finite={finite} failures={len(failures)}"
         )
     finally:
-        del x, tvec, cos, sin, block_map, reader, shared, first_weight, first_bias, last_weight, last_bias, last_norm, last_mod, patch_input, image_tokens, text_tokens, timestep_embedding, image_hidden, image_patches
+        del x, tvec, cos, sin, block_map, reader, shared, first_weight, first_bias, last_weight, last_bias, last_norm, last_mod, patch_input, image_tokens, text_tokens, timestep_embedding, image_hidden, image_patches, predicted_latents
         torch.cuda.empty_cache()
         gc.collect()
 
