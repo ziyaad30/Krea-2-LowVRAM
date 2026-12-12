@@ -32,6 +32,25 @@ from engine.qwen_image_vae import (
 )
 
 
+
+def trim_krea_working_set():
+    """Ask Windows to trim this process's working set without flushing CUDA caches."""
+    if os.name != "nt":
+        return False
+    import ctypes
+    from ctypes import wintypes
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    psapi = ctypes.WinDLL("psapi", use_last_error=True)
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    psapi.EmptyWorkingSet.argtypes = [wintypes.HANDLE]
+    psapi.EmptyWorkingSet.restype = wintypes.BOOL
+    process_handle = kernel32.GetCurrentProcess()
+    if not psapi.EmptyWorkingSet(process_handle):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return True
+
+
 def choose_image() -> Path:
     try:
         import tkinter as tk
@@ -1319,11 +1338,20 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
                 )
                 del weights, adapter_weights, mod, prescale, preshift, pregate, postscale, postshift, postgate
                 del h, q, k, v, q_pair, k_pair, q_rot, k_rot, attn, hidden
-                # The CUDA caching allocator can reuse these released block
-                # allocations. Emptying it here forces expensive reallocations
-                # on the next block and interrupts steady execution.
-                # Do not trim mapped GGUF pages during denoising; the next
-                # block/step benefits from the OS page cache.
+                # Keep CUDA allocations reusable, but periodically ask Windows
+                # to trim the process working set (including cold mapped GGUF pages).
+                completed_blocks = block_id + 1
+                if completed_blocks % trim_block == 0 or completed_blocks == len(block_ids):
+                    ram_before_trim = psutil.Process(os.getpid()).memory_info().rss
+                    trimmed = trim_krea_working_set()
+                    ram_after_trim = psutil.Process(os.getpid()).memory_info().rss
+                    print(
+                        f"[TRIM] block={completed_blocks:02d}/28 "
+                        f"working_set={'PASS' if trimmed else 'SKIP'} "
+                        f"ram_before_mib={ram_before_trim/(1024**2):.0f} "
+                        f"ram_after_mib={ram_after_trim/(1024**2):.0f}",
+                        flush=True,
+                    )
                 if cancel_check:
                     cancel_check()
 
