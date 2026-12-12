@@ -567,3 +567,41 @@ that convention; it must be cross-checked against Krea's pipeline.
 - Real Qwen prompt conditioning is passed alongside the noise latent to the real 28-block DiT. The latent is patchified and the DiT output is unpatchified and checked for finite values.
 - This remains a single diagnostic forward pass, not a completed diffusion sampler or generated image. Next implementation work is the correct Krea sampling/scheduler update across the configurable 4–8-step range, followed by latent denormalization and VAE decode.
 - Remote source was updated and fetched back for verification; Windows/PyCharm runtime validation is pending.
+
+
+## Full T2I DiT diagnostic passed — 2026-12-12
+
+- User ran the real Qwen3-VL conditioning plus Gaussian T2I noise through
+  the complete 28-block Krea DiT at a 256x256 output size.
+- Result: `PASS_FULL_DIT_STACK`; blocks=28/28; image_kind=t2i_noise;
+  patch_input=[1,256,64]; image_tokens=[1,256,6144];
+  patch_output=[1,256,64]; predicted_latents=[1,16,1,32,32].
+- Runtime: load 104.6 s, forward 9.0 s, elapsed 115.8 s.
+  Peak CUDA VRAM 1785 MiB; peak process RAM 2847 MiB; finite=True;
+  failures=0.
+- This is a single model forward at a diagnostic timestep, not a sampled
+  image. It confirms the 256-token image grid and full DiT forward pass.
+
+## Turbo sampler reference and implementation
+
+- Inspected the Krea 2 Diffusers pipeline and FlowMatchEulerDiscreteScheduler.
+- Distilled/Turbo reference: custom raw sigmas are
+  linspace(1.0, 1/steps, steps); fixed mu=1.15; exponential shift
+  sigma' = exp(mu) / (exp(mu) + (1/sigma - 1)); append terminal sigma 0.
+- Model timestep is sigma' * 1000; the pipeline passes timestep / 1000
+  to the transformer, so the transformer receives sigma'.
+- Deterministic scheduler update is
+  sample_next = sample + (sigma_next - sigma_current) * predicted_velocity,
+  with the sample upcast to FP32 for the update.
+- Turbo uses guidance_scale=0.0 (CFG disabled). The reference recommends
+  8 steps; implementation must keep the step count configurable and reject
+  zero/non-positive values, with no arbitrary maximum.
+- Added engine/krea2_scheduler.py with this schedule and Euler update,
+  without adding a Diffusers runtime dependency.
+- The scheduler module has not yet been runtime-tested on the user's machine.
+  It is not yet wired into the 28-block DiT forward loop or VAE decode.
+- Next: refactor the DiT diagnostic forward into a reusable per-timestep
+  prediction function, integrate this scheduler across all steps, reverse
+  latent normalization, decode with the already-validated FP32 Qwen VAE,
+  and save the final PNG. Do not claim image generation until that full
+  path has been run successfully.
