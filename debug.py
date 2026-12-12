@@ -559,6 +559,52 @@ def benchmark_parallel_tiled_dequant():
     del reader
     print(f"[RESULT] {'PASS' if passed_all else 'FAIL'}_TILED_DEQUANT_TUNING (Q4_K/Q5_K; no files written)")
 
+
+def benchmark_block_dequantization():
+    """Measure CPU RAM/time for retaining one complete quantized transformer block."""
+    from management.settings import KREA_TRANSFORMER_GGUF_PATH
+    from gguf import GGUFReader
+    from gguf.quants import dequantize
+
+    path = Path(KREA_TRANSFORMER_GGUF_PATH)
+    if not path.is_file():
+        raise FileNotFoundError(f"Krea transformer GGUF not found: {path}")
+    reader = GGUFReader(str(path), mode="r")
+    process = psutil.Process(os.getpid())
+    print("[START] Krea complete-block dequantization benchmark")
+    print("[NOTE] One block retained at a time in CPU RAM; no CUDA allocation or files.")
+    all_passed = True
+
+    for block_id in (0, 10):
+        prefix = f"blocks.{block_id}."
+        tensors = [t for t in reader.tensors if t.name.startswith(prefix)]
+        if not tensors:
+            raise RuntimeError(f"No GGUF tensors found for block {block_id}.")
+        packed_bytes = sum(int(t.data.nbytes) for t in tensors)
+        rss_before = process.memory_info().rss / (1024 ** 2)
+        rss_peak = rss_before
+        started = time.perf_counter()
+        retained = {}
+        expanded_bytes = 0
+        finite = True
+        for tensor in tensors:
+            value = np.ascontiguousarray(dequantize(tensor.data, tensor.tensor_type), dtype=np.float32)
+            retained[tensor.name] = value
+            expanded_bytes += int(value.nbytes)
+            finite = finite and bool(np.isfinite(value).all())
+            rss_peak = max(rss_peak, process.memory_info().rss / (1024 ** 2))
+        elapsed_ms = (time.perf_counter() - started) * 1000.0
+        rss_after = process.memory_info().rss / (1024 ** 2)
+        passed = finite and len(retained) == len(tensors) and expanded_bytes > 0
+        all_passed = all_passed and passed
+        print(f"[BLOCK] id={block_id} tensors={len(tensors)} packed_mib={packed_bytes/(1024**2):.1f} expanded_mib={expanded_bytes/(1024**2):.1f} time_ms={elapsed_ms:.1f} rss_peak_delta_mib={rss_peak-rss_before:.1f} rss_after_delta_mib={rss_after-rss_before:.1f} finite={finite} {'PASS' if passed else 'FAIL'}")
+        del retained
+        import gc
+        gc.collect()
+
+    del reader
+    print(f"[RESULT] {'PASS' if all_passed else 'FAIL'}_COMPLETE_BLOCK_DEQUANT (blocks 0 and 10; CPU RAM only)")
+
 def main():
     parser = argparse.ArgumentParser(description="Krea 2 diagnostics and transformer benchmarks")
     parser.add_argument("--image", type=Path, help="Input image; opens a picker if omitted")
@@ -569,6 +615,7 @@ def main():
     parser.add_argument("--gguf-tensor-bench", action="store_true", help="Dequantize and benchmark real Q4_K/Q5_K GGUF projections")
     parser.add_argument("--tiled-bench", action="store_true", help="Compare full and tiled execution on real Q4_K/Q5_K tensors")
     parser.add_argument("--parallel-dequant", action="store_true", help="Benchmark bounded parallel CPU dequantization")
+    parser.add_argument("--block-dequant", action="store_true", help="Measure complete-block CPU dequantization memory and time")
     args = parser.parse_args()
 
     if args.schema_only:
@@ -587,7 +634,11 @@ def main():
         benchmark_real_gguf_tensors()
         return
 
-    if args.parallel_dequant or (args.image is None and not args.tiled_bench):
+    if args.block_dequant or (args.image is None and not args.tiled_bench and not args.parallel_dequant):
+        benchmark_block_dequantization()
+        return
+
+    if args.parallel_dequant:
         benchmark_parallel_tiled_dequant()
         return
 
