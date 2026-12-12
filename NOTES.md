@@ -295,3 +295,12 @@ that convention; it must be cross-checked against Krea's pipeline.
 - The next executable diagnostic in `debug.py` dequantizes one actual Q5_K attention projection and one actual Q4_K block projection, one at a time, then benchmarks FP32 and FP16 CUDA linear operations at 64 and 256 tokens. It reports dequantization time, host-memory delta, transfer time, GPU peak allocation, timing, and output error.
 - Run `debug.py` with no arguments in PyCharm for this real-tensor test. Use `--dtype-only` to repeat the synthetic test, `--gguf-only` for metadata inventory, or `--image path\to\image.png` for the VAE round-trip.
 - The real-tensor test is a projection microbenchmark, not a full transformer forward pass. It does not write intermediate tensors or load the full model.
+
+
+## Next test — tiled quantized-weight execution
+
+- Added a real-tensor comparison of full FP32 dequantization against row-tiled dequantization followed immediately by FP32 linear operations.
+- Tests one Q5_K attention output projection and one Q4_K block projection, with tile sizes 64, 128, 256, and 512 rows.
+- Checks numerical equivalence against the full-dequantization reference and reports total time, dequantization/transfer/GEMM time, GPU peak allocation, and host RAM delta.
+- No full model load and no intermediate files. Run `debug.py` with no arguments; `--gguf-tensor-bench` retains the previous one-tensor-at-a-time dtype benchmark.
+- This is an execution-path prototype benchmark, not yet the production transformer loader/kernel.
