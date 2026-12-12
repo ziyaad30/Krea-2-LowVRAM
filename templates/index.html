@@ -93,7 +93,7 @@ async function refresh(){
  $('elapsed').textContent=fmt(s.elapsed_s||0);$('canvas-status').textContent=s.running?'RENDERING':s.stage==='complete'?'RENDER COMPLETE':s.stage==='error'?'RENDER ERROR':'AWAITING INPUT';
  $('overlay-title').textContent=s.stage==='sampling'?'SAMPLING':'GENERATING';$('overlay-subtitle').textContent=s.message||'Working…';
  $('error-message').hidden=!s.error;$('error-message').textContent=s.error||'';
- if(s.image){$('result-image').src=s.image+'?t='+Date.now();$('result-image').hidden=false;$('open-image').href=s.image;$('open-image').hidden=false;}
+ if(s.image){document.querySelector('.empty-art').hidden=true;$('result-image').src=s.image+'?t='+Date.now();$('result-image').hidden=false;$('open-image').href=s.image;$('open-image').hidden=false;}
  if(!s.running&&poller){clearInterval(poller);poller=null;}
 }
 function fmt(sec){const m=Math.floor(sec/60),s=Math.floor(sec%60);return String(m).padStart(2,'0')+':'+String(s).padStart(2,'0');}
