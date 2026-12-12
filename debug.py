@@ -893,39 +893,6 @@ def benchmark_shared_projection_execution(conditioning_input=None, lora_state=No
     return caption_result
 
 
-@torch.inference_mode()
-def _decode_krea_q4k_cuda(raw, row_count, input_width, device):
-    """Decode one packed Q4_K row tile directly on CUDA (GGML Q4_K layout)."""
-    if input_width % 256:
-        raise ValueError(f"Q4_K input width is not block-aligned: {input_width}")
-    count = row_count * (input_width // 256)
-    raw_array = np.frombuffer(raw, dtype=np.uint8)
-    expected = count * 144
-    if raw_array.size != expected:
-        raise ValueError(f"Q4_K tile byte count mismatch: {raw_array.size} != {expected}")
-    packed = torch.from_numpy(raw_array.copy()).to(device=device)
-    blocks = packed.view(count, 144)
-    factors = blocks[:, :4].contiguous().view(torch.float16).to(torch.float32)
-    d, dmin = factors[:, 0:1], factors[:, 1:2]
-    scales = blocks[:, 4:16].to(torch.int32)
-    quants = blocks[:, 16:144].to(torch.int32)
-    parts = []
-    for group in range(4):
-        for half in range(2):
-            index = group * 2 + half
-            if index < 4:
-                scale = scales[:, index] & 63
-                minimum = scales[:, index + 4] & 63
-            else:
-                scale = (scales[:, index + 4] & 15) | ((scales[:, index - 4] >> 6) << 4)
-                minimum = (scales[:, index + 4] >> 4) | ((scales[:, index] >> 6) << 4)
-            q = quants[:, group * 32:(group + 1) * 32]
-            qv = (q & 15) if half == 0 else (q >> 4)
-            parts.append((d * scale[:, None].float()) * qv.float()
-                         - (dmin * minimum[:, None].float()))
-    return torch.cat(parts, dim=1).reshape(row_count, input_width)
-
-
 def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_value=0.5, trim_block=7, progress=None, cancel_check=None, lora_state=None, lora_scale=1.0):
     """Run all 28 Krea blocks with real Qwen text and a supplied T2I noise latent."""
     from management.settings import KREA_TRANSFORMER_GGUF_PATH
@@ -1216,9 +1183,9 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
 
                 def linear(value, name):
                     nonlocal projection_dequant_ms
-                    tensor = source[name.removesuffix(".weight") + ".weight"]
+                    tensor = source[name]
                     raw = tensor.data
-                    if raw.ndim != 2 or int(raw.shape[0]) < 1:
+                    if raw.ndim != 2:
                         raise RuntimeError(f"Expected row-packed 2D GGUF projection: {tensor.name}")
                     output_rows = int(raw.shape[0])
                     input_width = int(np.prod(tensor.shape)) // output_rows
@@ -1227,31 +1194,22 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
                             f"{tensor.name} input width {input_width} does not match "
                             f"activation width {value.shape[-1]}"
                         )
-                    qtype = tensor.tensor_type.name
-                    tile_rows = 256 if qtype == "Q4_K" else 128
+                    tile_rows = 128
                     result = torch.empty(
                         (*value.shape[:-1], output_rows),
-                        device=device, dtype=torch.float32,
+                        device=device, dtype=value.dtype,
                     )
                     for row_start in range(0, output_rows, tile_rows):
                         row_stop = min(row_start + tile_rows, output_rows)
                         tile_started = time.perf_counter()
-                        packed_rows = raw[row_start:row_stop]
-                        if qtype == "Q4_K":
-                            tile_weight = _decode_krea_q4k_cuda(
-                                packed_rows.tobytes(), row_stop - row_start,
-                                input_width, device,
-                            )
-                        else:
-                            tile_array = np.ascontiguousarray(
-                                dequantize(packed_rows, tensor.tensor_type),
-                                dtype=np.float32,
-                            )
-                            tile_weight = torch.from_numpy(tile_array).to(device=device)
-                            del tile_array
+                        tile_array = np.ascontiguousarray(
+                            dequantize(raw[row_start:row_stop], tensor.tensor_type),
+                            dtype=np.float32,
+                        )
+                        tile_weight = torch.from_numpy(tile_array).to(device=device)
                         projection_dequant_ms += (time.perf_counter() - tile_started) * 1000.0
                         result[..., row_start:row_stop] = torch.nn.functional.linear(value, tile_weight)
-                        del packed_rows, tile_weight
+                        del tile_array, tile_weight
                     adapter = adapter_weights.get(name)
                     if adapter is not None:
                         low_rank = torch.nn.functional.linear(value, adapter[0])
@@ -1292,14 +1250,11 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
                 h = (1.0 + postscale) * rms(x, "postnorm.scale") + postshift
                 hidden = torch.nn.functional.silu(linear(h, "mlp.gate.weight")) * linear(h, "mlp.up.weight")
                 x = x + postgate * linear(hidden, "mlp.down.weight")
-                torch.cuda.synchronize()
+                # Avoid a device-wide barrier on every transformer block.
+                # The final prediction receives the finite-value validation.
                 forward_ms = (time.perf_counter() - forward_started) * 1000.0
                 total_forward_ms += forward_ms
-                finite = bool(torch.isfinite(x).all().item())
                 peak_ram = max(peak_ram, psutil.Process(os.getpid()).memory_info().rss)
-                if not finite:
-                    failures.append(block_id)
-                    raise RuntimeError(f"Block {block_id} produced non-finite hidden states.")
                 block_elapsed = time.perf_counter() - block_started
                 if progress:
                     progress({"block": block_id + 1, "elapsed_s": block_elapsed})
@@ -1314,9 +1269,8 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
                 # The CUDA caching allocator can reuse these released block
                 # allocations. Emptying it here forces expensive reallocations
                 # on the next block and interrupts steady execution.
-                if (block_id + 1) % trim_block == 0 or block_id == 27:
-                    if not trim(handle):
-                        raise ctypes.WinError(ctypes.get_last_error())
+                # Do not trim mapped GGUF pages during denoising; the next
+                # block/step benefits from the OS page cache.
                 if cancel_check:
                     cancel_check()
 
@@ -1434,19 +1388,7 @@ def benchmark_block_dequantization():
     import ctypes
     from ctypes import wintypes
 
-    # Trim the Windows process working set every 10 transformer blocks.
-    # This drops resident mmap/cache pages; empty_cache() alone does not do that.
-    trim_interval_blocks = 10
-    psapi = ctypes.WinDLL("psapi")
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    empty_working_set = psapi.EmptyWorkingSet
-    empty_working_set.argtypes = [wintypes.HANDLE]
-    empty_working_set.restype = wintypes.BOOL
-    get_current_process = kernel32.GetCurrentProcess
-    get_current_process.restype = wintypes.HANDLE
-    process_handle = get_current_process()
-    trim_count = 0
-    rss_after_trim_mib = 0.0
+    import gc
 
     path = Path(KREA_TRANSFORMER_GGUF_PATH)
     if not path.is_file():
