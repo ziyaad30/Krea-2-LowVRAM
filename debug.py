@@ -653,8 +653,8 @@ def benchmark_shared_tensor_dequantization():
     gc.collect()
 
 
-def benchmark_shared_projection_execution():
-    """Validate shared matrices and run Krea's connected text-fusion/caption path."""
+def benchmark_shared_projection_execution(conditioning_input=None):
+    """Validate shared matrices and execute Krea conditioning; accepts real [seq,12,2560] Qwen taps."""
     from management.settings import KREA_TRANSFORMER_GGUF_PATH
     from gguf import GGUFReader
     from gguf.quants import dequantize
@@ -763,8 +763,19 @@ def benchmark_shared_projection_execution():
 
     # The reference path: 12 encoder taps -> 2 layerwise blocks -> 12:1
     # learned layer projector -> 2 token-refiner blocks -> txtmlp.
-    batch, seq, text_dim, tap_layers = 1, 8, 2560, 12
-    feats = torch.randn((batch, seq, tap_layers, text_dim), device=device, dtype=torch.float32)
+    batch, text_dim, tap_layers = 1, 2560, 12
+    if conditioning_input is None:
+        seq = 8
+        feats = torch.randn((batch, seq, tap_layers, text_dim), device=device, dtype=torch.float32)
+        input_kind = "synthetic_fallback"
+    else:
+        source = np.asarray(conditioning_input, dtype=np.float32)
+        if source.ndim != 3 or source.shape[1:] != (tap_layers, text_dim) or source.shape[0] < 1:
+            raise ValueError(f"Expected real conditioning [seq,12,2560], got {source.shape}")
+        seq = int(source.shape[0])
+        feats = torch.from_numpy(np.ascontiguousarray(source)).unsqueeze(0).to(device=device)
+        input_kind = "real_qwen3vl_taps"
+    print(f"[CONDITION_INPUT] kind={input_kind} shape={tuple(feats.shape)} finite={bool(torch.isfinite(feats).all().item())}", flush=True)
     x = feats.reshape(batch * seq, tap_layers, text_dim)
     for layer_id in range(2):
         prefix = f"txtfusion.layerwise_blocks.{layer_id}."
