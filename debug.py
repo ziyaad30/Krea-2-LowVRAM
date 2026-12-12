@@ -170,7 +170,7 @@ def inspect_transformer_gguf():
     type_bytes, type_counts = {}, {}
     block_tensors, block_bytes = {}, {}
     shared_tensors = []
-    block_pattern = re.compile(r"^blocks\\.(\\d+)\\.(.+)$")
+    block_pattern = re.compile(r"^blocks\.(\d+)\.(.+)$")
     total_tensor_bytes = 0
     for tensor in tensors:
         qtype, size = tensor.tensor_type.name, int(tensor.n_bytes)
@@ -200,10 +200,10 @@ def inspect_transformer_gguf():
         for tensor in representative:
             print(f"[BT] {tensor.name} shape={tuple(int(v) for v in tensor.shape)} type={tensor.tensor_type.name} bytes={int(tensor.n_bytes)}")
         category_patterns = {
-            "attention": re.compile(r"attn|attention|qkv|\\.q\\.|\\.k\\.|\\.v\\.|\\.o\\."),
+            "attention": re.compile(r"attn|attention|qkv|\.q\.|\.k\.|\.v\.|\.o\."),
             "normalization": re.compile(r"norm|scale"),
             "modulation": re.compile(r"mod|ada"),
-            "feed_forward": re.compile(r"ff|mlp|feed|linear|\\.fc"),
+            "feed_forward": re.compile(r"ff|mlp|feed|linear|\.fc"),
         }
         category_counts = {name: 0 for name in category_patterns}
         for tensor in representative:
