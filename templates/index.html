@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>KREA / Studio</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<div class="shell">
+  <aside class="rail">
+    <div class="brand-mark">K<span>.</span></div>
+    <div class="rail-label">WORKSPACE</div>
+    <div class="rail-item active"><span class="rail-icon">✳</span><span>Generate</span></div>
+    <div class="rail-bottom"><span class="status-dot"></span><span>LOCAL ENGINE</span></div>
+  </aside>
+  <main class="main">
+    <header class="topbar">
+      <div class="crumb">KREA <span>/</span> STUDIO <span>/</span> TEXT TO IMAGE</div>
+      <div class="top-right"><span class="gpu-dot"></span> GTX 1650 <i></i> 4 GB VRAM</div>
+    </header>
+    <section class="heading">
+      <div><div class="eyebrow">CREATIVE WORKSPACE <span>—</span> 01</div><h1>Make something<br><em>remarkable.</em></h1></div>
+      <div class="heading-note">KREA 2 TURBO <span>·</span> LOCAL INFERENCE<br>PRIVATE BY DESIGN</div>
+    </section>
+    <section class="workspace">
+      <section class="controls panel">
+        <div class="panel-head"><div><span class="section-index">01</span><h2>Prompt</h2></div><span class="micro-tag">TEXT TO IMAGE</span></div>
+        <label class="field-label" for="prompt">DESCRIBE YOUR IMAGE</label>
+        <textarea id="prompt" placeholder="A cinematic photograph of…"></textarea>
+        <div class="prompt-foot"><span>Be descriptive. Details shape the result.</span><span id="char-count">0</span></div>
+        <div class="rule"></div>
+        <div class="panel-head settings-head"><div><span class="section-index">02</span><h2>Composition</h2></div><span class="micro-tag">OUTPUT</span></div>
+        <div class="dimension-grid">
+          <label>WIDTH <div class="number-wrap"><input id="width" type="number" min="16" step="16" value="256"><span>PX</span></div></label>
+          <div class="dimension-x">×</div>
+          <label>HEIGHT <div class="number-wrap"><input id="height" type="number" min="16" step="16" value="256"><span>PX</span></div></label>
+        </div>
+        <div class="preset-row">
+          <button class="preset selected" data-w="256" data-h="256">1:1 SQUARE</button>
+          <button class="preset" data-w="384" data-h="256">3:2 LANDSCAPE</button>
+          <button class="preset" data-w="256" data-h="384">2:3 PORTRAIT</button>
+          <button class="preset" data-w="512" data-h="288">16:9</button>
+        </div>
+        <div class="rule"></div>
+        <div class="panel-head settings-head"><div><span class="section-index">03</span><h2>Render</h2></div><span class="micro-tag">TURBO FLOW</span></div>
+        <div class="steps-line"><label for="steps">INFERENCE STEPS</label><div class="step-control"><button id="step-minus" type="button">−</button><input id="steps" type="number" min="1" value="8"><button id="step-plus" type="button">+</button></div></div>
+        <div class="render-meta"><span>CFG <b>0.0</b></span><span>SCHEDULER <b>FLOW EULER</b></span><span>SEED <b>42</b></span></div>
+        <button id="generate" class="generate-btn"><span class="btn-star">✳</span><span id="generate-label">GENERATE IMAGE</span><span class="btn-arrow">↗</span></button>
+        <div class="privacy-note"><span class="lock">⌑</span> Runs locally on your machine. Your prompt stays private.</div>
+      </section>
+      <section class="preview-column">
+        <div class="preview panel">
+          <div class="preview-top"><div><span class="section-index">04</span><h2>Canvas</h2></div><span id="canvas-status" class="canvas-status">AWAITING INPUT</span></div>
+          <div id="canvas" class="canvas">
+            <div class="empty-art"><div class="orbit orbit-a"></div><div class="orbit orbit-b"></div><div class="crosshair">✳</div><div class="empty-caption">YOUR NEXT IMAGE<br><span>WILL APPEAR HERE</span></div></div>
+            <img id="result-image" alt="Generated image preview" hidden>
+            <div id="canvas-overlay" class="canvas-overlay" hidden><div class="loader-ring"></div><div id="overlay-title">GENERATING</div><span id="overlay-subtitle">Preparing model…</span></div>
+          </div>
+          <div class="canvas-foot"><span id="image-dimensions">256 × 256 PX</span><a id="open-image" href="#" target="_blank" hidden>OPEN FULL SIZE ↗</a></div>
+        </div>
+        <div class="activity panel">
+          <div class="activity-head"><div><span class="section-index">05</span><h2>Live activity</h2></div><span id="elapsed">00:00</span></div>
+          <div class="activity-status"><span id="activity-dot" class="activity-dot"></span><span id="activity-message">Engine standing by</span><span id="step-count">—</span></div>
+          <div class="progress-track"><div id="progress-bar"></div></div>
+          <div class="activity-bottom"><span id="activity-stage">READY</span><span>QWEN 3 VL <i>→</i> KREA DIT <i>→</i> QWEN VAE</span></div>
+          <div id="error-message" class="error-message" hidden></div>
+        </div>
+      </section>
+    </section>
+    <footer><span>KREA STUDIO <b>0.1 BETA</b></span><span>BUILT FOR LOW-VRAM SYSTEMS <i>·</i> ALL RIGHTS RESERVED</span></footer>
+  </main>
+</div>
+<script>
+const $ = id => document.getElementById(id);
+const prompt = $('prompt'), steps = $('steps'), width = $('width'), height = $('height');
+prompt.addEventListener('input', () => $('char-count').textContent = prompt.value.length);
+function selectPreset(w,h){width.value=w;height.value=h;$('image-dimensions').textContent=w+' × '+h+' PX';document.querySelectorAll('.preset').forEach(b=>b.classList.toggle('selected',+b.dataset.w===w&&+b.dataset.h===h));}
+document.querySelectorAll('.preset').forEach(b=>b.addEventListener('click',()=>selectPreset(+b.dataset.w,+b.dataset.h)));
+$('step-minus').onclick=()=>steps.value=Math.max(1,(+steps.value||1)-1);
+$('step-plus').onclick=()=>steps.value=(+steps.value||1)+1;
+width.onchange=height.onchange=()=>{$('image-dimensions').textContent=width.value+' × '+height.value+' PX';document.querySelectorAll('.preset').forEach(b=>b.classList.remove('selected'));};
+let poller=null;
+function setBusy(busy){$('generate').disabled=busy;$('generate-label').textContent=busy?'GENERATING…':'GENERATE IMAGE';$('canvas-overlay').hidden=!busy;$('activity-dot').classList.toggle('active',busy);}
+async function refresh(){
+ const r=await fetch('/api/status');const s=await r.json();
+ setBusy(s.running);$('activity-message').textContent=s.message||'Engine standing by';$('activity-stage').textContent=(s.stage||'ready').replaceAll('_',' ').toUpperCase();
+ $('step-count').textContent=s.total_steps?(s.step||0)+' / '+s.total_steps:'—';
+ $('progress-bar').style.width=s.total_steps?((s.step||0)/s.total_steps*100)+'%':(s.running?'8%':'0%');
+ $('elapsed').textContent=fmt(s.elapsed_s||0);$('canvas-status').textContent=s.running?'RENDERING':s.stage==='complete'?'RENDER COMPLETE':s.stage==='error'?'RENDER ERROR':'AWAITING INPUT';
+ $('overlay-title').textContent=s.stage==='sampling'?'SAMPLING':'GENERATING';$('overlay-subtitle').textContent=s.message||'Working…';
+ $('error-message').hidden=!s.error;$('error-message').textContent=s.error||'';
+ if(s.image){$('result-image').src=s.image+'?t='+Date.now();$('result-image').hidden=false;$('open-image').href=s.image;$('open-image').hidden=false;}
+ if(!s.running&&poller){clearInterval(poller);poller=null;}
+}
+function fmt(sec){const m=Math.floor(sec/60),s=Math.floor(sec%60);return String(m).padStart(2,'0')+':'+String(s).padStart(2,'0');}
+$('generate').onclick=async()=>{
+ const payload={prompt:prompt.value,steps:+steps.value,width:+width.value,height:+height.value};
+ $('error-message').hidden=true;
+ try{const r=await fetch('/api/generate',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(payload)});const d=await r.json();if(!r.ok)throw Error(d.error||'Could not start generation');$('result-image').hidden=true;$('open-image').hidden=true;await refresh();if(!poller)poller=setInterval(refresh,1000);}
+ catch(e){$('error-message').hidden=false;$('error-message').textContent=e.message;}
+};
+refresh();
+</script>
+</body>
+</html>
