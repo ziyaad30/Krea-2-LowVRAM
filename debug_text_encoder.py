@@ -639,9 +639,11 @@ def run():
         print("[LLAMA_RELEASE] context_freed=True model_freed=True gc=done", flush=True)
 
         if capture_ok and conditioning_finite and conditioned.shape[1:] == (12, 2560):
-            from debug import benchmark_shared_projection_execution
-            benchmark_shared_projection_execution(conditioned)
+            from debug import benchmark_shared_projection_execution, benchmark_dit_stack
+            caption_conditioning = benchmark_shared_projection_execution(conditioned)
             del conditioned
+            benchmark_dit_stack(caption_conditioning)
+            del caption_conditioning
         elif capture_ok:
             raise RuntimeError("Real Qwen conditioning invalid; Krea fusion was not started")
 
