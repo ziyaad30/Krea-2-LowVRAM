@@ -12,3 +12,10 @@
 .resource-readout small{font:8px 'DM Mono',monospace;color:#77786e;letter-spacing:1px}
 .resource-readout b{font:10px 'DM Mono',monospace;color:var(--acid);font-weight:500;letter-spacing:.2px}
 @media(max-width:760px){.top-right{gap:6px;font-size:8px}.resource-readout{min-width:65px}.resource-readout small{font-size:7px}.resource-readout b{font-size:8px}}
+
+.action-row{display:flex;gap:8px;align-items:stretch}
+.action-row .generate-btn{flex:1;min-width:0}
+.cancel-btn{min-width:92px;padding:0 14px;background:#35251f;border:1px solid #875b4a;color:#e6ad8d;font:700 9px 'DM Mono',monospace;letter-spacing:1px;cursor:pointer}
+.cancel-btn:hover{background:#493027}
+.cancel-btn:disabled{opacity:.55;cursor:wait}
+.cancel-btn[hidden]{display:none!important}
