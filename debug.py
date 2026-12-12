@@ -894,6 +894,7 @@ def benchmark_shared_projection_execution(conditioning_input=None, lora_state=No
 
 
 _KREA_DIT_READER_CACHE = {}
+_KREA_Q4K_VALIDATION = {"passed": False}
 
 
 def release_krea_dit_reader():
@@ -1236,6 +1237,22 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
                                 packed_rows.tobytes(), row_stop - row_start,
                                 input_width, device,
                             )
+                            if not _KREA_Q4K_VALIDATION["passed"]:
+                                reference_array = np.ascontiguousarray(
+                                    dequantize(packed_rows, tensor.tensor_type),
+                                    dtype=np.float32,
+                                )
+                                reference_weight = torch.from_numpy(reference_array).to(device=device)
+                                if not torch.allclose(
+                                    tile_weight, reference_weight, rtol=1e-4, atol=1e-4
+                                ):
+                                    raise RuntimeError(
+                                        "CUDA Q4_K decoder failed parity against gguf dequantize "
+                                        f"for {tensor.name}"
+                                    )
+                                _KREA_Q4K_VALIDATION["passed"] = True
+                                print("[Q4_K] CUDA decoder parity against real GGUF tensor: PASS", flush=True)
+                                del reference_array, reference_weight
                             tile_array = None
                         else:
                             tile_array = np.ascontiguousarray(
