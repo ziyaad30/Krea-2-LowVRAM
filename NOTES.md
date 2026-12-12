@@ -421,3 +421,19 @@ that convention; it must be cross-checked against Krea's pipeline.
   extension/build source still needs to be located before implementing
   multi-layer capture. Reuse the H3 API and integration as reference; do not
   change the working H3 project.
+
+
+### Native capture implementation preparation — 2026-12-12
+
+- User asked to implement multi-layer Qwen3-VL hidden-state capture for Krea 2.
+- The H3 repository contains the Python-side call site but not the modified
+  llama.cpp native source in the tracked files inspected so far.
+- Added a compact `[NATIVE]` diagnostic to `debug_text_encoder.py` to print
+  the installed Python binding path and native library path, where exposed.
+  This identifies the exact binary/build to trace back to its source before
+  changing the native capture implementation.
+- Commit: `676d3b1079dc693cb95ba2c922ad4272ff7acd12`.
+- Next: user runs the diagnostic and supplies only the `[NATIVE]` line.
+  Then locate matching native source/build and implement selectable capture
+  for the 12 required Qwen3-VL layers, preserving the existing block-24 API
+  for H3 compatibility. Native log suppression remains enabled.
