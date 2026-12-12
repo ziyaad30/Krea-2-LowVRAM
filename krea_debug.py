@@ -62,7 +62,7 @@ def generate_image(prompt: str, steps: int = 8, width: int = 256, height: int = 
     # Import Torch/CUDA only after the isolated llama.cpp worker has exited.
     import torch
     from engine.krea2_scheduler import build_turbo_schedule, flow_euler_step
-    from debug import benchmark_shared_projection_execution, benchmark_dit_stack
+    from debug import benchmark_shared_projection_execution, benchmark_dit_stack, release_krea_dit_reader
     if not torch.cuda.is_available():
         raise RuntimeError("Krea T2I generation requires CUDA")
 
@@ -149,8 +149,8 @@ def generate_image(prompt: str, steps: int = 8, width: int = 256, height: int = 
         gc.collect()
     del caption
     gc.collect()
-    # Release cached DiT block allocations once, after the final sampler step,
-    # rather than flushing the allocator after every step.
+    # Release the memory-mapped GGUF reader/index after all denoising steps.
+    release_krea_dit_reader()
     torch.cuda.empty_cache()
     check_cancel()
     report("vae", "Decoding final image with FP32 Qwen-Image VAE…")
