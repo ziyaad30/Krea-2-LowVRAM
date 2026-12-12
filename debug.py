@@ -893,6 +893,39 @@ def benchmark_shared_projection_execution(conditioning_input=None, lora_state=No
     return caption_result
 
 
+@torch.inference_mode()
+def _decode_krea_q4k_cuda(raw, row_count, input_width, device):
+    """Decode one packed Q4_K row tile directly on CUDA (GGML Q4_K layout)."""
+    if input_width % 256:
+        raise ValueError(f"Q4_K input width is not block-aligned: {input_width}")
+    count = row_count * (input_width // 256)
+    raw_array = np.frombuffer(raw, dtype=np.uint8)
+    expected = count * 144
+    if raw_array.size != expected:
+        raise ValueError(f"Q4_K tile byte count mismatch: {raw_array.size} != {expected}")
+    packed = torch.from_numpy(raw_array.copy()).to(device=device)
+    blocks = packed.view(count, 144)
+    factors = blocks[:, :4].contiguous().view(torch.float16).to(torch.float32)
+    d, dmin = factors[:, 0:1], factors[:, 1:2]
+    scales = blocks[:, 4:16].to(torch.int32)
+    quants = blocks[:, 16:144].to(torch.int32)
+    parts = []
+    for group in range(4):
+        for half in range(2):
+            index = group * 2 + half
+            if index < 4:
+                scale = scales[:, index] & 63
+                minimum = scales[:, index + 4] & 63
+            else:
+                scale = (scales[:, index + 4] & 15) | ((scales[:, index - 4] >> 6) << 4)
+                minimum = (scales[:, index + 4] >> 4) | ((scales[:, index] >> 6) << 4)
+            q = quants[:, group * 32:(group + 1) * 32]
+            qv = (q & 15) if half == 0 else (q >> 4)
+            parts.append((d * scale[:, None].float()) * qv.float()
+                         - (dmin * minimum[:, None].float()))
+    return torch.cat(parts, dim=1).reshape(row_count, input_width)
+
+
 def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_value=0.5, trim_block=7, progress=None, cancel_check=None, lora_state=None, lora_scale=1.0):
     """Run all 28 Krea blocks with real Qwen text and a supplied T2I noise latent."""
     from management.settings import KREA_TRANSFORMER_GGUF_PATH
@@ -1134,13 +1167,11 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
                 weights = {}
                 load_started = time.perf_counter()
                 for name, tensor in source.items():
+                    # Projection matrices stay quantized in the mmap. They are
+                    # decoded and consumed a bounded row tile at a time below.
                     if len(tensor.shape) == 2:
-                        arr = np.array(
-                            dequantize(tensor.data, tensor.tensor_type),
-                            dtype=np.float32, order="C", copy=True,
-                        )
-                    else:
-                        arr = np.array(tensor.data, dtype=np.float32, order="C", copy=True)
+                        continue
+                    arr = np.array(tensor.data, dtype=np.float32, order="C", copy=True)
                     weights[name] = torch.from_numpy(arr).to(device=device)
                     del arr
                 torch.cuda.synchronize()
@@ -1158,25 +1189,69 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
                         if a_key not in lora_state or b_key not in lora_state:
                             raise RuntimeError(f"Mystic LoRA is missing adapter pair for {target}")
                         a_cpu, b_cpu = lora_state[a_key], lora_state[b_key]
-                        base_weight = weights[module + ".weight"]
+                        base_tensor = source[module + ".weight"]
+                        if base_tensor.data.ndim != 2:
+                            raise RuntimeError(f"Expected row-packed GGUF matrix for {target}")
+                        base_shape = (
+                            int(base_tensor.data.shape[0]),
+                            int(np.prod(base_tensor.shape)) // int(base_tensor.data.shape[0]),
+                        )
                         if (
                             a_cpu.ndim != 2 or b_cpu.ndim != 2
                             or a_cpu.shape[0] != b_cpu.shape[1]
-                            or a_cpu.shape[1] != base_weight.shape[1]
-                            or b_cpu.shape[0] != base_weight.shape[0]
+                            or a_cpu.shape[1] != base_shape[1]
+                            or b_cpu.shape[0] != base_shape[0]
                         ):
                             raise RuntimeError(
                                 f"Mystic LoRA dimensions mismatch for {target}: "
                                 f"A={tuple(a_cpu.shape)} B={tuple(b_cpu.shape)} "
-                                f"base={tuple(base_weight.shape)}"
+                                f"base={base_shape}"
                             )
                         adapter_weights[module + ".weight"] = (
                             a_cpu.to(device=device, dtype=torch.float32),
                             b_cpu.to(device=device, dtype=torch.float32),
                         )
 
+                projection_dequant_ms = 0.0
+
                 def linear(value, name):
-                    result = torch.nn.functional.linear(value, weights[name])
+                    nonlocal projection_dequant_ms
+                    tensor = source[name.removesuffix(".weight") + ".weight"]
+                    raw = tensor.data
+                    if raw.ndim != 2 or int(raw.shape[0]) < 1:
+                        raise RuntimeError(f"Expected row-packed 2D GGUF projection: {tensor.name}")
+                    output_rows = int(raw.shape[0])
+                    input_width = int(np.prod(tensor.shape)) // output_rows
+                    if value.shape[-1] != input_width:
+                        raise RuntimeError(
+                            f"{tensor.name} input width {input_width} does not match "
+                            f"activation width {value.shape[-1]}"
+                        )
+                    qtype = tensor.tensor_type.name
+                    tile_rows = 256 if qtype == "Q4_K" else 128
+                    result = torch.empty(
+                        (*value.shape[:-1], output_rows),
+                        device=device, dtype=torch.float32,
+                    )
+                    for row_start in range(0, output_rows, tile_rows):
+                        row_stop = min(row_start + tile_rows, output_rows)
+                        tile_started = time.perf_counter()
+                        packed_rows = raw[row_start:row_stop]
+                        if qtype == "Q4_K":
+                            tile_weight = _decode_krea_q4k_cuda(
+                                packed_rows.tobytes(), row_stop - row_start,
+                                input_width, device,
+                            )
+                        else:
+                            tile_array = np.ascontiguousarray(
+                                dequantize(packed_rows, tensor.tensor_type),
+                                dtype=np.float32,
+                            )
+                            tile_weight = torch.from_numpy(tile_array).to(device=device)
+                            del tile_array
+                        projection_dequant_ms += (time.perf_counter() - tile_started) * 1000.0
+                        result[..., row_start:row_stop] = torch.nn.functional.linear(value, tile_weight)
+                        del packed_rows, tile_weight
                     adapter = adapter_weights.get(name)
                     if adapter is not None:
                         low_rank = torch.nn.functional.linear(value, adapter[0])
@@ -1230,8 +1305,8 @@ def benchmark_dit_stack(text_conditioning=None, latent_input=None, timestep_valu
                     progress({"block": block_id + 1, "elapsed_s": block_elapsed})
                 print(
                     f"[PROGRESS] denoising_block={block_id + 1:02d}/28 "
-                    f"load_ms={load_ms:.0f} forward_ms={forward_ms:.0f} "
-                    f"ram_mib={psutil.Process(os.getpid()).memory_info().rss/(1024**2):.0f}",
+                    f"load_ms={load_ms:.0f} projection_decode_ms={projection_dequant_ms:.0f} "
+                    f"forward_ms={forward_ms:.0f} ram_mib={psutil.Process(os.getpid()).memory_info().rss/(1024**2):.0f}",
                     flush=True,
                 )
                 del weights, adapter_weights, mod, prescale, preshift, pregate, postscale, postshift, postgate
