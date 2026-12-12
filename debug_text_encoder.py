@@ -109,6 +109,74 @@ def _print_native_build_location(binding):
     )
 
 
+
+def _print_native_build_metadata(binding):
+    import hashlib
+    import importlib.metadata
+    import os
+    from pathlib import Path
+
+    library = None
+    for owner in (binding, llama_cpp):
+        for attr in ("_lib", "lib", "llama_cpp"):
+            obj = getattr(owner, attr, None)
+            name = getattr(obj, "_name", None)
+            if name:
+                library = Path(name)
+                break
+        if library:
+            break
+
+    try:
+        package_version = importlib.metadata.version("llama-cpp-python")
+    except Exception:
+        package_version = getattr(llama_cpp, "__version__", "unknown")
+
+    system_info = "unavailable"
+    info_fn = getattr(binding, "llama_print_system_info", None)
+    if info_fn is None:
+        info_fn = getattr(llama_cpp, "llama_print_system_info", None)
+    if info_fn is not None:
+        try:
+            raw = info_fn()
+            system_info = raw.decode("utf-8", "replace") if isinstance(raw, bytes) else str(raw)
+            system_info = " ".join(system_info.split())[:220]
+        except Exception as exc:
+            system_info = f"error:{type(exc).__name__}"
+
+    if library and library.is_file():
+        digest = hashlib.sha256()
+        with library.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                digest.update(chunk)
+        stat = library.stat()
+        print(
+            f"[BUILD] package={package_version} dll_bytes={stat.st_size} "
+            f"dll_sha256={digest.hexdigest()} system={system_info}",
+            flush=True,
+        )
+    else:
+        print(
+            f"[BUILD] package={package_version} dll=unresolved system={system_info}",
+            flush=True,
+        )
+
+    try:
+        import importlib.metadata as metadata
+        dist = metadata.distribution("llama-cpp-python")
+        direct_url = dist.read_text("direct_url.json")
+        if direct_url:
+            import json
+            data = json.loads(direct_url)
+            url = data.get("url", "unknown")
+            commit = data.get("vcs_info", {}).get("commit_id", "unknown")
+            print(f"[BUILD_SOURCE] url={url} commit={commit}", flush=True)
+        else:
+            print("[BUILD_SOURCE] direct_url=not_recorded", flush=True)
+    except Exception:
+        print("[BUILD_SOURCE] metadata=unavailable", flush=True)
+
+
 def _api_names():
     names = set(dir(llama_cpp))
     try:
@@ -211,6 +279,7 @@ def run():
     binding, candidates = _api_names()
     _describe_layer_api(binding)
     _print_native_build_location(binding)
+    _print_native_build_metadata(binding)
     print(f"[API] layer_output_candidates={','.join(candidates[:20]) or 'none'}", flush=True)
 
     model = vocab = ctx = None
