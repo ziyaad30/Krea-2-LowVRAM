@@ -114,8 +114,6 @@ def generate_image(prompt: str, steps: int = 8, width: int = 256, height: int = 
     for index in range(steps):
         check_cancel()
         timestep_value = float(timesteps[index].item() / 1000.0)
-        latent_array = np.ascontiguousarray(latents.detach().cpu().numpy())
-
         def block_progress(event):
             completed = index * 28 + int(event["block"])
             cancelling = bool(cancel_check and cancel_check())
@@ -128,13 +126,12 @@ def generate_image(prompt: str, steps: int = 8, width: int = 256, height: int = 
                 block_elapsed_s=float(event["elapsed_s"]),
             )
 
-        velocity_array = benchmark_dit_stack(
-            caption, latent_array, timestep_value=timestep_value, trim_block=trim_block,
+        velocity = benchmark_dit_stack(
+            caption, latents, timestep_value=timestep_value, trim_block=trim_block,
             progress=block_progress, cancel_check=check_cancel,
             lora_state=lora_state, lora_scale=lora_scale,
         )
         check_cancel()
-        velocity = torch.from_numpy(velocity_array).to(device=device, dtype=torch.float32)
         latents = flow_euler_step(
             latents, velocity, sigmas[index].to(device), sigmas[index + 1].to(device)
         )
@@ -144,9 +141,7 @@ def generate_image(prompt: str, steps: int = 8, width: int = 256, height: int = 
                step=index + 1, total_steps=steps,
                denoising_completed=(index + 1) * 28, total_blocks=total_blocks,
                current_step=index + 1, current_block=28)
-        del latent_array, velocity_array, velocity
-        torch.cuda.empty_cache()
-        gc.collect()
+        del velocity
 
     check_cancel()
     if lora_state is not None:
@@ -154,6 +149,9 @@ def generate_image(prompt: str, steps: int = 8, width: int = 256, height: int = 
         gc.collect()
     del caption
     gc.collect()
+    # Release cached DiT block allocations once, after the final sampler step,
+    # rather than flushing the allocator after every step.
+    torch.cuda.empty_cache()
     check_cancel()
     report("vae", "Decoding final image with FP32 Qwen-Image VAE…")
     from engine.qwen_image_vae import load_qwen_image_vae, decode_latents, denormalize_from_transformer
