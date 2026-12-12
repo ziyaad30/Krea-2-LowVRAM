@@ -653,7 +653,7 @@ def benchmark_shared_tensor_dequantization():
 
 
 def benchmark_shared_projection_execution():
-    """Execute all shared 2D matrices using full CPU dequantization and tiled CUDA GEMMs."""
+    """Validate shared projection execution and bias-aligned composite paths."""
     from management.settings import KREA_TRANSFORMER_GGUF_PATH
     from gguf import GGUFReader
     from gguf.quants import dequantize
@@ -666,11 +666,9 @@ def benchmark_shared_projection_execution():
         raise FileNotFoundError(f"Krea transformer GGUF not found: {path}")
     reader = GGUFReader(str(path), mode="r")
     block_pattern = re.compile(r"^blocks\.\d+\.")
-    tensors = [
-        t for t in reader.tensors
-        if not block_pattern.match(t.name) and len(t.shape) == 2
-        and t.name != "txtfusion.projector.weight"
-    ]
+    shared = [t for t in reader.tensors if not block_pattern.match(t.name)]
+    by_name = {t.name: t for t in shared}
+    matrices = [t for t in shared if len(t.shape) == 2 and t.name != "txtfusion.projector.weight"]
     device = torch.device("cuda")
     token_count = 64
     tile_rows = 128
@@ -679,7 +677,23 @@ def benchmark_shared_projection_execution():
     peak_vram = 0
     started = time.perf_counter()
 
-    for index, tensor in enumerate(tensors, 1):
+    def logical_weight(tensor):
+        # gguf.quants.dequantize returns logical [out_features, in_features] layout.
+        return np.array(dequantize(tensor.data, tensor.tensor_type), dtype=np.float32, order="C", copy=True)
+
+    def run_tiled(weight_np, x):
+        out_features, in_features = weight_np.shape
+        if x.shape[-1] != in_features:
+            raise RuntimeError(f"linear input mismatch: x={tuple(x.shape)} weight={weight_np.shape}")
+        pieces = []
+        for row_start in range(0, out_features, tile_rows):
+            tile_np = np.array(weight_np[row_start:row_start + tile_rows], dtype=np.float32, order="C", copy=True)
+            tile = torch.from_numpy(tile_np).to(device=device)
+            pieces.append(torch.nn.functional.linear(x, tile))
+            del tile_np, tile
+        return torch.cat(pieces, dim=-1)
+
+    for index, tensor in enumerate(matrices, 1):
         name = tensor.name
         group_name = (
             "txtfusion.layerwise" if name.startswith("txtfusion.layerwise_blocks.")
@@ -687,25 +701,14 @@ def benchmark_shared_projection_execution():
             else name.split(".", 1)[0]
         )
         stats = groups.setdefault(group_name, {"projections": 0, "rows": 0, "finite": True, "ms": 0.0})
-        # GGUF quantized storage packs columns; slicing the packed array by rows
-        # transposes the tile geometry. Dequantize the complete matrix on CPU,
-        # then tile its logical [out_features, in_features] rows for CUDA.
-        weight_np = np.ascontiguousarray(dequantize(tensor.data, tensor.tensor_type), dtype=np.float32)
-        if weight_np.ndim != 2:
-            raise RuntimeError(f"{name}: expected a 2D dequantized matrix, got {weight_np.shape}")
+        weight_np = logical_weight(tensor)
         out_features, in_features = map(int, weight_np.shape)
         x = torch.randn((token_count, in_features), device=device, dtype=torch.float32)
         projection_started = time.perf_counter()
-        finite = True
-        for row_start in range(0, out_features, tile_rows):
-            row_stop = min(row_start + tile_rows, out_features)
-            tile_np = np.ascontiguousarray(weight_np[row_start:row_stop], dtype=np.float32)
-            tile = torch.from_numpy(tile_np).to(device=device)
-            output = torch.nn.functional.linear(x, tile)
-            finite = finite and bool(torch.isfinite(output).all().item())
-            del tile_np, tile, output
+        output = run_tiled(weight_np, x)
         torch.cuda.synchronize()
         elapsed_ms = (time.perf_counter() - projection_started) * 1000.0
+        finite = bool(torch.isfinite(output).all().item())
         peak_vram = max(peak_vram, torch.cuda.max_memory_allocated(device))
         stats["projections"] += 1
         stats["rows"] += out_features
@@ -713,10 +716,45 @@ def benchmark_shared_projection_execution():
         stats["ms"] += elapsed_ms
         if not finite:
             failures.append(name)
-        del x, weight_np
+        del x, output, weight_np
         if index % 4 == 0:
             gc.collect()
-        print(f"[PROGRESS] shared_projections={index}/{len(tensors)}", flush=True)
+        print(f"[PROGRESS] shared_projections={index}/{len(matrices)}", flush=True)
+
+    # Execute the real two-layer timestep MLP and text MLP as connected paths.
+    composite_results = {}
+    for label, first_name, second_name, activation in (
+        ("tmlp", "tmlp.0.weight", "tmlp.2.weight", "silu"),
+        ("txtmlp", "txtmlp.1.weight", "txtmlp.3.weight", "silu"),
+    ):
+        first_tensor = by_name[first_name]
+        second_tensor = by_name[second_name]
+        w1 = logical_weight(first_tensor)
+        w2 = logical_weight(second_tensor)
+        b1_name = first_name[:-6] + "bias"
+        b2_name = second_name[:-6] + "bias"
+        b1 = torch.tensor(np.array(by_name[b1_name].data, dtype=np.float32, copy=True), device=device)
+        b2 = torch.tensor(np.array(by_name[b2_name].data, dtype=np.float32, copy=True), device=device)
+        if w1.shape[0] != b1.numel() or w2.shape[0] != b2.numel() or w1.shape[0] != w2.shape[1]:
+            raise RuntimeError(
+                f"{label} chain dimensions invalid: w1={w1.shape} b1={b1.numel()} "
+                f"w2={w2.shape} b2={b2.numel()}"
+            )
+        x = torch.randn((token_count, w1.shape[1]), device=device, dtype=torch.float32)
+        y = torch.nn.functional.linear(run_tiled(w1, x), torch.from_numpy(w1[:0]).to(device)) if False else None
+        # Tile the two actual weight matrices, preserving the connected hidden activation.
+        h = run_tiled(w1, x) + b1
+        h = torch.nn.functional.silu(h)
+        y = run_tiled(w2, h) + b2
+        torch.cuda.synchronize()
+        finite = bool(torch.isfinite(y).all().item())
+        composite_results[label] = finite
+        peak_vram = max(peak_vram, torch.cuda.max_memory_allocated(device))
+        print(f"[COMPOSITE] {label} input={w1.shape[1]} hidden={w1.shape[0]} output={w2.shape[0]} finite={finite} {'PASS' if finite else 'FAIL'}")
+        if not finite:
+            failures.append(label)
+        del w1, w2, b1, b2, x, h, y
+        gc.collect()
 
     elapsed = time.perf_counter() - started
     for group_name, stats in groups.items():
@@ -724,15 +762,15 @@ def benchmark_shared_projection_execution():
             f"[GROUP] {group_name} projections={stats['projections']} "
             f"output_rows={stats['rows']} elapsed_ms={stats['ms']:.0f} finite={stats['finite']}"
         )
-    expected = len(tensors)
-    passed = expected > 0 and not failures and all(s["finite"] for s in groups.values())
+    passed = len(matrices) == 42 and not failures and all(s["finite"] for s in groups.values()) and all(composite_results.values())
     print(
         f"[RESULT] {'PASS' if passed else 'FAIL'}_SHARED_PROJECTIONS "
-        f"projections={sum(s['projections'] for s in groups.values())}/{expected} "
+        f"projections={sum(s['projections'] for s in groups.values())}/{len(matrices)} "
+        f"composites={sum(composite_results.values())}/{len(composite_results)} "
         f"tokens={token_count} tile_rows={tile_rows} peak_vram_mib={peak_vram/(1024**2):.0f} "
         f"elapsed_s={elapsed:.1f} failures={len(failures)}"
     )
-    del tensors, reader
+    del matrices, shared, reader
     torch.cuda.empty_cache()
     gc.collect()
 
