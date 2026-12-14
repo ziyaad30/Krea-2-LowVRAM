@@ -173,5 +173,5 @@ def output_file(filename):
 
 if __name__ == "__main__":
     logging.getLogger("werkzeug").setLevel(logging.ERROR)
-    print("[START] Krea 2 Studio — http://127.0.0.1:7860", flush=True)
-    app.run(host="127.0.0.1", port=7860, debug=False, threaded=True, use_reloader=False)
+    print("[START] Krea 2 Studio — http://127.0.0.1:7870", flush=True)
+    app.run(host="127.0.0.1", port=7870, debug=False, threaded=True, use_reloader=False)
